@@ -249,6 +249,8 @@ constexpr char kProbeConfigPath[] = "/storage/emulated/0/Android/media/com.kewei
 std::atomic<int> g_cols{4};
 std::atomic<int> g_rows{6};
 std::atomic<int> g_widthmode{2};
+std::atomic<int> g_hpad{0};     // horizontal padding in dp; 0 = disabled
+std::atomic<int> g_rowgap{0};   // extra cell height in dp; 0 = disabled
 uintptr_t g_col_site = 0;
 bool g_col_patched = false;
 bool g_rows_patched = false;
@@ -506,7 +508,7 @@ bool read_ui_config() {
     const size_t n = fread(buf, 1, sizeof(buf) - 1, f);
     fclose(f);
     if (n == 0) return false;
-    int cols = -1, rows = -1, wm = -1;
+    int cols = -1, rows = -1, wm = -1, hp = -1, rg = -1;
     std::string text(buf, n);
     size_t pos = 0;
     while (pos < text.size()) {
@@ -521,11 +523,15 @@ bool read_ui_config() {
         if (key == "columns") cols = atoi(val.c_str());
         else if (key == "rows") rows = atoi(val.c_str());
         else if (key == "widthmode") wm = atoi(val.c_str());
+        else if (key == "hpad") hp = atoi(val.c_str());
+        else if (key == "rowgap") rg = atoi(val.c_str());
     }
     LOGI("uiconfig: parsed columns=%d rows=%d widthmode=%d", cols, rows, wm);
     if (cols > 0) g_cols.store(clamp_int(cols, 3, 6, 4));
     if (rows > 0) g_rows.store(clamp_int(rows, 3, 8, 6));
     if (wm > 0) g_widthmode.store(clamp_int(wm, 0, 4, 2));
+    if (hp >= 0) g_hpad.store(clamp_int(hp, 0, 50, 0));
+    if (rg >= 0) g_rowgap.store(clamp_int(rg, 0, 100, 0));
     return true;
 }
 
@@ -534,6 +540,8 @@ void load_tunables() {
     g_cols.store(clamp_int(prop_int("debug.folderprobe.columns", 4), 3, 6, 4));
     g_rows.store(clamp_int(prop_int("debug.folderprobe.rows", 6), 3, 8, 6));
     g_widthmode.store(clamp_int(prop_int("debug.folderprobe.widthmode", 2), 0, 4, 2));
+    g_hpad.store(clamp_int(prop_int("debug.folderprobe.hpad", 0), 0, 50, 0));
+    g_rowgap.store(clamp_int(prop_int("debug.folderprobe.rowgap", 0), 0, 100, 0));
     LOGI("uiconfig: missing; props columns=%d rows=%d widthmode=%d", g_cols.load(), g_rows.load(),
          g_widthmode.load());
 }
@@ -582,6 +590,104 @@ void start_ui_watcher() {
             }
         }
     }).detach();
+}
+
+
+// ---------------------------------------------------------------------------
+// Horizontal padding hook (folderGridOuterHorizontalPadding / folderGridPaddingLeft)
+// and row spacing hook (folderCellHeight): light trampolines that call a C
+// handler for the returned double.
+// ---------------------------------------------------------------------------
+constexpr uint32_t kPadStubWords[14] = {0xd10043ffu, 0xf90003e0u, 0x58000110u, 0xd63f0200u,
+    0xf94003e0u, 0x910043ffu, 0xfc007000u, 0x580000b0u, 0xd61f0200u, 0xd503201fu,
+    0x11111111u, 0x11111111u, 0x22222222u, 0x22222222u};
+constexpr uint32_t kCellHStubWords[12] = {0xd10043ffu, 0xfc407020u, 0xaa0103e0u, 0x580000b0u,
+    0xd63f0200u, 0x910043ffu, 0x58000090u, 0xd61f0200u, 0x11111111u, 0x11111111u,
+    0x22222222u, 0x22222222u};
+constexpr uint32_t kSturD0X0Off7 = 0xfc007000u;
+constexpr uint32_t kLdurD0X1Off7 = 0xfc407020u;
+
+extern "C" double pad_hook_handler(void *obj, double orig) {
+    static std::atomic<int> hits{0};
+    const int hp = g_hpad.load();
+    if (hp <= 0) return orig;
+    const int n = hits.fetch_add(1, std::memory_order_relaxed);
+    if (n < 8) LOGI("pad_hook hit=%d orig=%.3f -> %d", n, orig, hp);
+    return double(hp);
+}
+
+extern "C" double cellh_hook_handler(void *obj, double orig) {
+    const int rg = g_rowgap.load();
+    if (rg <= 0) return orig;
+    return orig + double(rg);
+}
+
+bool install_word_stub(uintptr_t site, uint32_t expect, const uint32_t *words, size_t nwords,
+                       size_t lit_handler_off, size_t lit_ret_off, uintptr_t handler,
+                       uintptr_t cave) {
+    const uint32_t cur = *reinterpret_cast<const uint32_t *>(site);
+    if (cur != expect) {
+        LOGW("stub: site=%p unexpected %08x (want %08x); skip",
+             reinterpret_cast<void *>(site), cur, expect);
+        return false;
+    }
+    if (mprotect(reinterpret_cast<void *>(cave & ~uintptr_t(4095)), 4096,
+                 PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        LOGE("stub: mprotect cave failed errno=%d", errno);
+        return false;
+    }
+    memcpy(reinterpret_cast<void *>(cave), words, nwords * 4);
+    const uint64_t h = uint64_t(handler);
+    const uint64_t r = uint64_t(site + 4);
+    memcpy(reinterpret_cast<void *>(cave + lit_handler_off), &h, 8);
+    memcpy(reinterpret_cast<void *>(cave + lit_ret_off), &r, 8);
+    __builtin___clear_cache(reinterpret_cast<char *>(cave), reinterpret_cast<char *>(cave) + nwords * 4);
+    const int64_t delta = int64_t(cave) - int64_t(site);
+    if ((delta & 3) != 0 || delta > 0x7fffffc || delta < -0x8000000) {
+        LOGE("stub: branch out of range"); return false;
+    }
+    const uint32_t branch = 0x14000000u | uint32_t((delta >> 2) & 0x03ffffff);
+    if (mprotect(reinterpret_cast<void *>(site & ~uintptr_t(4095)), 4096,
+                 PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        LOGE("stub: mprotect site failed errno=%d", errno); return false;
+    }
+    *reinterpret_cast<uint32_t *>(site) = branch;
+    __builtin___clear_cache(reinterpret_cast<char *>(site), reinterpret_cast<char *>(site) + 4);
+    LOGI("stub: hooked site=%p -> cave=%p handler=%p", reinterpret_cast<void *>(site),
+         reinterpret_cast<void *>(cave), reinterpret_cast<void *>(handler));
+    return true;
+}
+
+void install_padding_and_rowgap_hooks(const std::vector<uint8_t> &debug) {
+    if (g_width_cave_va == 0) { LOGW("pad/rowgap: no cave"); return; }
+    const uintptr_t cave0 = g_libapp_base + g_width_cave_va;
+    struct { const char *sym; uint32_t expect; } pads[] = {
+        {"FolderGridViewGetxController.folderGridOuterHorizontalPadding", kSturD0X0Off7},
+        {"FolderGridViewGetxController.folderGridPaddingLeft", kSturD0X0Off7},
+    };
+    int slot = 0;
+    for (auto &pd : pads) {
+        uint32_t va = 0, sz = 0;
+        if (!find_symbol(debug, pd.sym, &va, &sz)) { LOGW("pad: %s missing", pd.sym); continue; }
+        const uintptr_t site = g_libapp_base + va + 0x90;
+        uintptr_t cave = cave0 + 0x200 + uintptr_t(slot) * 0x80;
+        if (install_word_stub(site, pd.expect, kPadStubWords, 14, 0x28, 0x30,
+                              reinterpret_cast<uintptr_t>(&pad_hook_handler), cave)) {
+            LOGI("pad: %s hooked (site +0x90)", pd.sym);
+        }
+        ++slot;
+    }
+    uint32_t va = 0, sz = 0;
+    if (!find_symbol(debug, "FolderGridViewGetxController.folderCellHeight", &va, &sz)) {
+        LOGW("rowgap: folderCellHeight missing");
+        return;
+    }
+    const uintptr_t site = g_libapp_base + va + 0x64;
+    const uintptr_t cave = cave0 + 0x200 + 0x80 * 2;
+    if (install_word_stub(site, kLdurD0X1Off7, kCellHStubWords, 12, 0x20, 0x28,
+                          reinterpret_cast<uintptr_t>(&cellh_hook_handler), cave)) {
+        LOGI("rowgap: folderCellHeight hooked (site +0x64)");
+    }
 }
 
 void dump_words(uintptr_t base, uint32_t va, int count) {
@@ -755,6 +861,7 @@ void apply_folder_patches(const char *loaded_name) {
     // Show all folder rows: bypass the viewport height clamp and lift row caps.
     bypass_viewport_clamp(debug);
     patch_row_caps(debug);
+    install_padding_and_rowgap_hooks(debug);
     static std::atomic<bool> watcher_started{false};
     if (!watcher_started.exchange(true)) start_ui_watcher();
 }

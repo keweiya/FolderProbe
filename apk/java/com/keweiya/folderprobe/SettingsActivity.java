@@ -20,10 +20,12 @@ import java.nio.charset.StandardCharsets;
 public final class SettingsActivity extends Activity {
     private int columns = 4;
     private int rows = 6;
-    private int widthMode = 2;
+    private int hpad = 0;
+    private int rowgap = 0;
     private TextView colsLabel;
     private TextView rowsLabel;
-    private TextView modeLabel;
+    private TextView hpadLabel;
+    private TextView rowgapLabel;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -49,10 +51,15 @@ public final class SettingsActivity extends Activity {
         root.addView(rowsLabel);
         root.addView(seek(2, 6, rows, v -> { rows = v + 3; refresh(); }));
 
-        modeLabel = new TextView(this);
-        modeLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        root.addView(modeLabel);
-        root.addView(seek(0, 4, widthMode, v -> { widthMode = v; refresh(); }));
+        hpadLabel = new TextView(this);
+        hpadLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        root.addView(hpadLabel);
+        root.addView(seek(0, 50, hpad, v -> { hpad = v; refresh(); }));
+
+        rowgapLabel = new TextView(this);
+        rowgapLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        root.addView(rowgapLabel);
+        root.addView(seek(0, 100, rowgap, v -> { rowgap = v; refresh(); }));
 
         Button save = new Button(this);
         save.setText("保存并应用");
@@ -82,7 +89,8 @@ public final class SettingsActivity extends Activity {
     private void refresh() {
         colsLabel.setText("文件夹列数: " + columns);
         rowsLabel.setText("文件夹行数: " + rows);
-        modeLabel.setText("宽度模式: " + widthMode + "（2=推荐 81dp 格子）");
+        hpadLabel.setText("水平边距: " + (hpad == 0 ? "关闭" : hpad + " dp"));
+        rowgapLabel.setText("行间距: " + (rowgap == 0 ? "关闭" : rowgap + " dp"));
     }
 
     private File configFile() {
@@ -103,14 +111,16 @@ public final class SettingsActivity extends Activity {
                 int v = Integer.parseInt(kv[1].trim());
                 if ("columns".equals(kv[0])) columns = Math.max(3, Math.min(6, v));
                 else if ("rows".equals(kv[0])) rows = Math.max(3, Math.min(8, v));
-                else if ("widthmode".equals(kv[0])) widthMode = Math.max(0, Math.min(4, v));
+                else if ("hpad".equals(kv[0])) hpad = Math.max(0, Math.min(50, v));
+                else if ("rowgap".equals(kv[0])) rowgap = Math.max(0, Math.min(100, v));
             }
         } catch (Throwable ignored) { }
     }
 
     private void save() {
         try (FileOutputStream out = new FileOutputStream(configFile())) {
-            String text = "columns=" + columns + "\nrows=" + rows + "\nwidthmode=" + widthMode + "\n";
+            String text = "columns=" + columns + "\nrows=" + rows
+                    + "\nhpad=" + hpad + "\nrowgap=" + rowgap + "\nwidthmode=2\n";
             out.write(text.getBytes(StandardCharsets.UTF_8));
         } catch (Throwable t) {
             Toast.makeText(this, "保存失败: " + t, Toast.LENGTH_LONG).show();
