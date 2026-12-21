@@ -252,6 +252,7 @@ std::atomic<int> g_rows{7};
 std::atomic<int> g_widthmode{2};
 std::atomic<int> g_hpad{0};     // horizontal padding in dp; 0 = disabled
 std::atomic<int> g_rowgap{0};   // extra cell height in dp; 0 = disabled
+std::atomic<double> g_folderheight{0.0};  // fixed folder grid height; 0 = computed
 std::atomic<long long> g_restart{0};  // app-set nonce: when it changes, restart launcher
 uintptr_t g_col_site = 0;
 bool g_col_patched = false;
@@ -512,6 +513,7 @@ bool read_ui_config() {
     if (n == 0) return false;
     int cols = -1, rows = -1, wm = -1, hp = -1, rg = -999;
     long long restart = -1;
+    double fheight = -1.0;
     std::string text(buf, n);
     size_t pos = 0;
     while (pos < text.size()) {
@@ -529,6 +531,7 @@ bool read_ui_config() {
         else if (key == "hpad") hp = atoi(val.c_str());
         else if (key == "rowgap") rg = atoi(val.c_str());
         else if (key == "restart") restart = atoll(val.c_str());
+        else if (key == "folderheight") fheight = atof(val.c_str());
     }
     LOGI("uiconfig: parsed columns=%d rows=%d widthmode=%d", cols, rows, wm);
     if (cols > 0) g_cols.store(clamp_int(cols, 3, 6, 4));
@@ -538,6 +541,7 @@ bool read_ui_config() {
     if (hp >= 0) g_hpad.store(clamp_int(hp, 0, 50, 0));
     if (rg != -999) g_rowgap.store(clamp_int(rg, -60, 60, 0));
     if (restart >= 0) g_restart.store(restart);
+    if (fheight >= 0.0) g_folderheight.store(fheight);
     return true;
 }
 
@@ -760,6 +764,52 @@ void install_padding_and_rowgap_hooks(const std::vector<uint8_t> &debug, bool wi
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// Fixed folder grid height: override the double returned by
+// FolderGridViewGetxController.calGridHeight (>0 in config, dp). The hook
+// replaces both ret instructions with a trampoline that calls the C handler.
+// ---------------------------------------------------------------------------
+constexpr uint32_t kGridHeightStubWords[10] = {0xd10083ffu, 0xf9000bfeu, 0x580000d0u, 0xd63f0200u,
+    0xf9400bfeu, 0x910083ffu, 0xd65f03c0u, 0xd503201fu, 0u, 0u};
+
+extern "C" double gridheight_handler(double orig) {
+    static std::atomic<int> hits{0};
+    const int n = hits.fetch_add(1, std::memory_order_relaxed);
+    const double fixed = g_folderheight.load();
+    if (n < 12) LOGI("gridheight hit=%d orig=%.3f fixed=%.3f", n, orig, fixed);
+    return fixed > 1.0 ? fixed : orig;
+}
+
+void install_grid_height_override(const std::vector<uint8_t> &debug) {
+    if (g_width_cave_va == 0) return;
+    uint32_t va = 0, sz = 0;
+    if (!find_symbol(debug, "FolderGridViewGetxController.calGridHeight", &va, &sz)) return;
+    const uint32_t offs[] = {0x8ed1bc - 0x8ec828, 0x8ed424 - 0x8ec828};
+    int slot = 0;
+    for (uint32_t off : offs) {
+        const uintptr_t site = g_libapp_base + va + off;
+        const uint32_t cur = *reinterpret_cast<const uint32_t *>(site);
+        if (cur != 0xd65f03c0u) { LOGW("gridheight: ret site +%#x word %08x unexpected", off, cur); continue; }
+        const uintptr_t cave = g_libapp_base + g_width_cave_va + 0x600 + uintptr_t(slot) * 0x60;
+        if (mprotect(reinterpret_cast<void *>(cave & ~uintptr_t(4095)), 4096,
+                     PROT_READ | PROT_WRITE | PROT_EXEC) != 0) continue;
+        memcpy(reinterpret_cast<void *>(cave), kGridHeightStubWords, sizeof(kGridHeightStubWords));
+        const uint64_t h = uint64_t(reinterpret_cast<uintptr_t>(&gridheight_handler));
+        memcpy(reinterpret_cast<void *>(cave + 0x20), &h, 8);
+        __builtin___clear_cache(reinterpret_cast<char *>(cave), reinterpret_cast<char *>(cave) + sizeof(kGridHeightStubWords));
+        const int64_t delta = int64_t(cave) - int64_t(site);
+        if ((delta & 3) != 0 || delta > 0x7fffffc || delta < -0x8000000) continue;
+        const uint32_t br = 0x14000000u | uint32_t((delta >> 2) & 0x03ffffff);
+        if (mprotect(reinterpret_cast<void *>(site & ~uintptr_t(4095)), 4096,
+                     PROT_READ | PROT_WRITE | PROT_EXEC) != 0) continue;
+        *reinterpret_cast<uint32_t *>(site) = br;
+        __builtin___clear_cache(reinterpret_cast<char *>(site), reinterpret_cast<char *>(site) + 4);
+        LOGI("gridheight: hooked ret +%#x -> fixed height override", off);
+        ++slot;
+    }
+}
+
 void dump_words(uintptr_t base, uint32_t va, int count) {
     for (int i = 0; i < count; i += 8) {
         char buf[256];
@@ -933,6 +983,7 @@ void apply_folder_patches(const char *loaded_name) {
     patch_row_caps(debug);
     install_padding_and_rowgap_hooks(debug, /*with_rowgap=*/false);
     install_row_spacing_hooks(debug);
+    install_grid_height_override(debug);
     static std::atomic<bool> watcher_started{false};
     if (!watcher_started.exchange(true)) start_ui_watcher();
 }
