@@ -51,11 +51,6 @@ public final class SettingsActivity extends Activity {
         root.addView(hpadLabel);
         root.addView(seek(0, 50, hpad, v -> { hpad = v; refresh(); }));
 
-        rowgapLabel = new TextView(this);
-        rowgapLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        root.addView(rowgapLabel);
-        root.addView(seek(0, 100, rowgap + 50, v -> { rowgap = v - 50; refresh(); }));
-
         Button save = new Button(this);
         save.setText("保存并应用");
         save.setOnClickListener(v -> { save(0); Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show(); });
@@ -94,7 +89,6 @@ public final class SettingsActivity extends Activity {
     private void refresh() {
         colsLabel.setText("文件夹列数: " + columns);
         hpadLabel.setText("水平边距: " + (hpad == 0 ? "关闭" : hpad + " dp"));
-        rowgapLabel.setText("行间距: " + (rowgap == 0 ? "默认" : (rowgap > 0 ? "+" : "") + rowgap + " dp"));
     }
 
     private File configFile() {
@@ -124,7 +118,7 @@ public final class SettingsActivity extends Activity {
     private void save(long restartNonce) {
         try (FileOutputStream out = new FileOutputStream(configFile())) {
             String text = "columns=" + columns
-                    + "\nhpad=" + hpad + "\nrowgap=" + rowgap + "\nwidthmode=2\n"
+                    + "\nhpad=" + hpad + "\nwidthmode=2\n"
                     + (restartNonce > 0 ? "restart=" + restartNonce + "\n" : "");
             out.write(text.getBytes(StandardCharsets.UTF_8));
         } catch (Throwable t) {
