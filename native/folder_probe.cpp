@@ -539,7 +539,7 @@ bool read_ui_config() {
     (void) rows;
     if (wm > 0) g_widthmode.store(clamp_int(wm, 0, 4, 2));
     if (hp >= 0) g_hpad.store(clamp_int(hp, 0, 50, 0));
-    (void) rg;  // row spacing is fixed to stock default
+    if (rg != -999) g_rowgap.store(clamp_int(rg, -60, 60, 0));
     if (restart >= 0) g_restart.store(restart);
     if (fheight >= 0.0) g_folderheight.store(fheight);
     return true;
@@ -551,7 +551,7 @@ void load_tunables() {
     g_rows.store(7);
     g_widthmode.store(clamp_int(prop_int("debug.folderprobe.widthmode", 2), 0, 4, 2));
     g_hpad.store(clamp_int(prop_int("debug.folderprobe.hpad", 0), 0, 50, 0));
-    g_rowgap.store(0);
+    g_rowgap.store(clamp_int(prop_int("debug.folderprobe.rowgap", 0), -60, 60, 0));
     LOGI("uiconfig: missing; props columns=%d rows=%d widthmode=%d", g_cols.load(), g_rows.load(),
          g_widthmode.load());
 }
@@ -768,8 +768,20 @@ constexpr uint32_t kGridHeightStubWords[10] = {0xd10083ffu, 0xa9007befu, 0x58000
 
 extern "C" double gridheight_handler(double orig) {
     static std::atomic<int> hits{0};
+    static std::atomic<double> frozen{-1.0};
     const int n = hits.fetch_add(1, std::memory_order_relaxed);
-    const double fixed = g_folderheight.load();
+    double fixed = g_folderheight.load();
+    if (fixed <= 1.0) {
+        // No explicit value: freeze the very first computed height (the current
+        // default look) so later row-spacing changes cannot alter folder height.
+        double cur = frozen.load();
+        if (cur <= 1.0 && orig > 1.0) {
+            frozen.store(orig);
+            cur = orig;
+            LOGI("gridheight: frozen default folder height = %.3f", orig);
+        }
+        fixed = cur;
+    }
     if (n < 12) LOGI("gridheight hit=%d orig=%.3f fixed=%.3f", n, orig, fixed);
     return fixed > 1.0 ? fixed : orig;
 }
@@ -975,9 +987,8 @@ void apply_folder_patches(const char *loaded_name) {
     bypass_viewport_clamp(debug);
     patch_row_caps(debug);
     install_padding_and_rowgap_hooks(debug, /*with_rowgap=*/false);
-    // Row spacing stays stock (default); the folder height is derived from the fixed
-    // 7-row cap only, so nothing else recalculates the height.
-    // install_row_spacing_hooks(debug);
+    // Row spacing is user adjustable again via the 0x3b field hook.
+    install_row_spacing_hooks(debug);
     install_grid_height_override(debug);
     static std::atomic<bool> watcher_started{false};
     if (!watcher_started.exchange(true)) start_ui_watcher();
