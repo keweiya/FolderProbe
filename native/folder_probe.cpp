@@ -252,7 +252,7 @@ std::atomic<int> g_rows{6};
 std::atomic<int> g_widthmode{2};
 std::atomic<int> g_hpad{0};     // horizontal padding in dp; 0 = disabled
 std::atomic<int> g_rowgap{0};   // extra cell height in dp; 0 = disabled
-std::atomic<double> g_folderheight{0.0};  // fixed folder grid height; 0 = computed
+std::atomic<double> g_folderheight{624.765};  // fixed 6-row folder grid height (measured)
 std::atomic<long long> g_restart{0};  // app-set nonce: when it changes, restart launcher
 uintptr_t g_col_site = 0;
 bool g_col_patched = false;
