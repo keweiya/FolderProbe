@@ -760,39 +760,6 @@ void install_padding_and_rowgap_hooks(const std::vector<uint8_t> &debug, bool wi
     }
 }
 
-
-// ---------------------------------------------------------------------------
-// Fixed 7 rows: clamp FolderInfoModel.getCount to 7 * columns so a folder with
-// more items only builds 7 rows (no 8th/9th row flashing during open animation).
-// ---------------------------------------------------------------------------
-constexpr uint32_t kCountClampWords[4] = {0xf100701fu, 0x5400004du, 0xd2800380u, 0xd65f03c0u};
-
-void install_count_clamp(const std::vector<uint8_t> &debug) {
-    if (g_width_cave_va == 0) return;
-    uint32_t va = 0, sz = 0;
-    if (!find_symbol(debug, "FolderInfoModel.getCount", &va, &sz)) {
-        LOGW("countclamp: symbol missing");
-        return;
-    }
-    const uintptr_t site = g_libapp_base + va + (0x8e749c - 0x8e7368);  // ret
-    const uint32_t cur = *reinterpret_cast<const uint32_t *>(site);
-    LOGI("countclamp: getCount va=%#x ret site=%p word=%08x", va, reinterpret_cast<void *>(site), cur);
-    if (cur != 0xd65f03c0u) { LOGW("countclamp: unexpected ret word %08x", cur); return; }
-    const uintptr_t cave = g_libapp_base + g_width_cave_va + 0x480;
-    if (mprotect(reinterpret_cast<void *>(cave & ~uintptr_t(4095)), 4096,
-                 PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return;
-    memcpy(reinterpret_cast<void *>(cave), kCountClampWords, sizeof(kCountClampWords));
-    __builtin___clear_cache(reinterpret_cast<char *>(cave), reinterpret_cast<char *>(cave) + sizeof(kCountClampWords));
-    const int64_t delta = int64_t(cave) - int64_t(site);
-    if ((delta & 3) != 0 || delta > 0x7fffffc || delta < -0x8000000) { LOGE("countclamp: branch range"); return; }
-    const uint32_t branch = 0x14000000u | uint32_t((delta >> 2) & 0x03ffffff);
-    if (mprotect(reinterpret_cast<void *>(site & ~uintptr_t(4095)), 4096,
-                 PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return;
-    *reinterpret_cast<uint32_t *>(site) = branch;
-    __builtin___clear_cache(reinterpret_cast<char *>(site), reinterpret_cast<char *>(site) + 4);
-    LOGI("countclamp: hooked ret -> clamp 28");
-}
-
 void dump_words(uintptr_t base, uint32_t va, int count) {
     for (int i = 0; i < count; i += 8) {
         char buf[256];
@@ -966,7 +933,6 @@ void apply_folder_patches(const char *loaded_name) {
     patch_row_caps(debug);
     install_padding_and_rowgap_hooks(debug, /*with_rowgap=*/false);
     install_row_spacing_hooks(debug);
-    install_count_clamp(debug);
     static std::atomic<bool> watcher_started{false};
     if (!watcher_started.exchange(true)) start_ui_watcher();
 }
