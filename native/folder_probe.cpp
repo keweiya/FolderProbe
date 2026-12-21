@@ -622,7 +622,9 @@ void start_ui_watcher() {
 // handler for the returned double.
 // ---------------------------------------------------------------------------
 constexpr uint32_t kPadStubWords[16] = {0xd10083ffu, 0xa9007befu, 0xf9000be0u, 0x58000130u, 0xd63f0200u, 0xf9400be0u, 0xa9407befu, 0x910083ffu, 0xfc007000u, 0x580000b0u, 0xd61f0200u, 0xd503201fu, 0x11111111u, 0x11111111u, 0x22222222u, 0x22222222u};
-constexpr uint32_t kCellHStubWords[14] = {0xd10083ffu, 0xa9007befu, 0xfc407020u, 0xaa0103e0u, 0x580000d0u, 0xd63f0200u, 0xa9407befu, 0x910083ffu, 0x58000090u, 0xd61f0200u, 0x11111111u, 0x11111111u, 0x22222222u, 0x22222222u};
+constexpr uint32_t kCellHStubWords[12] = {0xd10043ffu, 0xfc407020u, 0xaa0103e0u, 0x580000b0u,
+    0xd63f0200u, 0x910043ffu, 0x58000090u, 0xd61f0200u, 0x11111111u, 0x11111111u,
+    0x22222222u, 0x22222222u};
 constexpr uint32_t kSturD0X0Off7 = 0xfc007000u;
 constexpr uint32_t kLdurD0X1Off7 = 0xfc407020u;
 
@@ -752,7 +754,7 @@ void install_padding_and_rowgap_hooks(const std::vector<uint8_t> &debug, bool wi
     }
     const uintptr_t site = g_libapp_base + va + 0x64;
     const uintptr_t cave = cave0 + 0x200 + 0x80 * 2;
-    if (install_word_stub(site, kLdurD0X1Off7, kCellHStubWords, 14, 0x28, 0x30,
+    if (install_word_stub(site, kLdurD0X1Off7, kCellHStubWords, 12, 0x20, 0x28,
                           reinterpret_cast<uintptr_t>(&cellh_hook_handler), cave)) {
         LOGI("rowgap: folderCellHeight hooked (site +0x64)");
     }
