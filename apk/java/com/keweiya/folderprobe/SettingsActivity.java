@@ -49,7 +49,7 @@ public final class SettingsActivity extends Activity {
         rowsLabel = new TextView(this);
         rowsLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         root.addView(rowsLabel);
-        root.addView(seek(2, 6, rows, v -> { rows = v + 3; refresh(); }));
+        root.addView(seek(0, 3, rows - 3, v -> { rows = v + 3; refresh(); }));
 
         hpadLabel = new TextView(this);
         hpadLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
@@ -63,11 +63,21 @@ public final class SettingsActivity extends Activity {
 
         Button save = new Button(this);
         save.setText("保存并应用");
-        save.setOnClickListener(v -> { save(); Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show(); });
+        save.setOnClickListener(v -> { save(0); Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show(); });
+        Button restart = new Button(this);
+        restart.setText("保存并重启桌面");
+        restart.setOnClickListener(v -> {
+            save(System.currentTimeMillis());
+            Toast.makeText(this, "已保存，正在重启桌面…", Toast.LENGTH_SHORT).show();
+        });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(24);
         root.addView(save, lp);
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp2.topMargin = dp(12);
+        root.addView(restart, lp2);
         refresh();
         setContentView(root);
     }
@@ -110,17 +120,18 @@ public final class SettingsActivity extends Activity {
                 if (kv.length != 2) continue;
                 int v = Integer.parseInt(kv[1].trim());
                 if ("columns".equals(kv[0])) columns = Math.max(3, Math.min(6, v));
-                else if ("rows".equals(kv[0])) rows = Math.max(3, Math.min(8, v));
+                else if ("rows".equals(kv[0])) rows = Math.max(3, Math.min(6, v));
                 else if ("hpad".equals(kv[0])) hpad = Math.max(0, Math.min(50, v));
                 else if ("rowgap".equals(kv[0])) rowgap = Math.max(-60, Math.min(60, v));
             }
         } catch (Throwable ignored) { }
     }
 
-    private void save() {
+    private void save(long restartNonce) {
         try (FileOutputStream out = new FileOutputStream(configFile())) {
             String text = "columns=" + columns + "\nrows=" + rows
-                    + "\nhpad=" + hpad + "\nrowgap=" + rowgap + "\nwidthmode=2\n";
+                    + "\nhpad=" + hpad + "\nrowgap=" + rowgap + "\nwidthmode=2\n"
+                    + (restartNonce > 0 ? "restart=" + restartNonce + "\n" : "");
             out.write(text.getBytes(StandardCharsets.UTF_8));
         } catch (Throwable t) {
             Toast.makeText(this, "保存失败: " + t, Toast.LENGTH_LONG).show();

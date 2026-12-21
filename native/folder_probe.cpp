@@ -13,6 +13,7 @@
 #include <elf.h>
 #include <fcntl.h>
 #include <link.h>
+#include <signal.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/system_properties.h>
@@ -251,6 +252,7 @@ std::atomic<int> g_rows{6};
 std::atomic<int> g_widthmode{2};
 std::atomic<int> g_hpad{0};     // horizontal padding in dp; 0 = disabled
 std::atomic<int> g_rowgap{0};   // extra cell height in dp; 0 = disabled
+std::atomic<long long> g_restart{0};  // app-set nonce: when it changes, restart launcher
 uintptr_t g_col_site = 0;
 bool g_col_patched = false;
 bool g_rows_patched = false;
@@ -509,6 +511,7 @@ bool read_ui_config() {
     fclose(f);
     if (n == 0) return false;
     int cols = -1, rows = -1, wm = -1, hp = -1, rg = -999;
+    long long restart = -1;
     std::string text(buf, n);
     size_t pos = 0;
     while (pos < text.size()) {
@@ -525,20 +528,22 @@ bool read_ui_config() {
         else if (key == "widthmode") wm = atoi(val.c_str());
         else if (key == "hpad") hp = atoi(val.c_str());
         else if (key == "rowgap") rg = atoi(val.c_str());
+        else if (key == "restart") restart = atoll(val.c_str());
     }
     LOGI("uiconfig: parsed columns=%d rows=%d widthmode=%d", cols, rows, wm);
     if (cols > 0) g_cols.store(clamp_int(cols, 3, 6, 4));
-    if (rows > 0) g_rows.store(clamp_int(rows, 3, 8, 6));
+    if (rows > 0) g_rows.store(clamp_int(rows, 3, 6, 6));
     if (wm > 0) g_widthmode.store(clamp_int(wm, 0, 4, 2));
     if (hp >= 0) g_hpad.store(clamp_int(hp, 0, 50, 0));
     if (rg != -999) g_rowgap.store(clamp_int(rg, -60, 60, 0));
+    if (restart >= 0) g_restart.store(restart);
     return true;
 }
 
 void load_tunables() {
     if (read_ui_config()) return;
     g_cols.store(clamp_int(prop_int("debug.folderprobe.columns", 4), 3, 6, 4));
-    g_rows.store(clamp_int(prop_int("debug.folderprobe.rows", 6), 3, 8, 6));
+    g_rows.store(clamp_int(prop_int("debug.folderprobe.rows", 6), 3, 6, 6));
     g_widthmode.store(clamp_int(prop_int("debug.folderprobe.widthmode", 2), 0, 4, 2));
     g_hpad.store(clamp_int(prop_int("debug.folderprobe.hpad", 0), 0, 50, 0));
     g_rowgap.store(clamp_int(prop_int("debug.folderprobe.rowgap", 0), -60, 60, 0));
@@ -582,11 +587,21 @@ void reapply_tunables() {
 
 void start_ui_watcher() {
     std::thread([] {
+        long long restart_seen = -1;
+        bool primed = false;
         for (;;) {
             sleep(1);
             if (g_col_patched || g_rows_patched) {
                 read_ui_config();
                 reapply_tunables();
+                const long long r = g_restart.load();
+                if (!primed) { primed = true; restart_seen = r; continue; }
+                if (r != restart_seen) {
+                    restart_seen = r;
+                    LOGI("uiwatch: restart nonce %lld -> restarting launcher", r);
+                    kill(getpid(), SIGTERM);
+                    return;
+                }
             }
         }
     }).detach();
