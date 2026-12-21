@@ -391,6 +391,37 @@ bool install_width_hook(uintptr_t base, uintptr_t site, uint64_t cave_va) {
     return true;
 }
 
+
+// ---------------------------------------------------------------------------
+// Viewport height clamp bypass: calGridViewportHeight+0x98 b.ne -> nop.
+// Returns the computed grid height directly (no fmin with the clamp field),
+// so a 4-column folder can show all of its rows.
+// ---------------------------------------------------------------------------
+void bypass_viewport_clamp(const std::vector<uint8_t> &debug) {
+    uint32_t va = 0, size = 0;
+    if (!find_symbol(debug, "FolderGridViewGetxController.calGridViewportHeight", &va, &size)) {
+        LOGW("viewport: symbol not found");
+        return;
+    }
+    LOGI("viewport: va=%#x size=%u", va, size);
+    if (size <= 0x98) { LOGW("viewport: function too small (%u)", size); return; }
+    const uintptr_t site = g_libapp_base + va + 0x98;
+    const uint32_t orig = *reinterpret_cast<const uint32_t *>(site);
+    LOGI("viewport: clamp branch site=%p orig=%08x", reinterpret_cast<void *>(site), orig);
+    if (orig != 0x540000a1u) {
+        LOGW("viewport: unexpected branch word %08x; skip", orig);
+        return;
+    }
+    if (mprotect(reinterpret_cast<void *>(site & ~uintptr_t(4095)), 4096,
+                 PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        LOGE("viewport: mprotect failed errno=%d", errno);
+        return;
+    }
+    *reinterpret_cast<uint32_t *>(site) = 0xd503201fu;  // nop
+    __builtin___clear_cache(reinterpret_cast<char *>(site), reinterpret_cast<char *>(site) + 4);
+    LOGI("viewport: clamp branch patched to nop");
+}
+
 void dump_words(uintptr_t base, uint32_t va, int count) {
     for (int i = 0; i < count; i += 8) {
         char buf[256];
@@ -557,6 +588,9 @@ void apply_folder_patches(const char *loaded_name) {
     } else {
         LOGW("apply: no exec cave found; width hook skipped");
     }
+
+    // Show all folder rows: bypass the viewport height clamp.
+    bypass_viewport_clamp(debug);
 }
 
 void on_library_loaded(const char *name, void *handle) {
