@@ -422,12 +422,11 @@ void apply_folder_patches(const char *loaded_name) {
     LOGI("apply: patched columns %08x -> %08x (%d cols)", orig, patched, cols);
 }
 
-NativeOnModuleLoaded on_library_loaded(const char *name, void *handle) {
+void on_library_loaded(const char *name, void *handle) {
     LOGI("on_library_loaded: name=%s handle=%p", name ? name : "(null)", handle);
     if (name != nullptr && ends_with(name, "libapp.so") && !ends_with(name, "libapp_launcher.so")) {
         apply_folder_patches(name);
     }
-    return nullptr;
 }
 
 }  // namespace
