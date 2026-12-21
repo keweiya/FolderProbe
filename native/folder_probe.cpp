@@ -444,17 +444,21 @@ void patch_row_caps(const std::vector<uint8_t> &debug) {
         return;
     }
     LOGI("rowcap: calGridHeight va=%#x size=%u rows=%d", va, size, rows);
+    // fmov d1, #N.0 encodings for N=3..8 (assembled with GNU as).
+    static const uint32_t kFmovRows[6] = {
+        0x1e611001u, 0x1e621001u, 0x1e629001u, 0x1e631001u, 0x1e639001u, 0x1e641001u};
+    const uint32_t fmov_rows = kFmovRows[rows - 3];
     // Source offsets verified against libapp 8.11.02 (Hex-Rays/objdump):
     //  +0x558 mov x3, #8      (Smi 4: min clamp)
     //  +0x574 mov x0, #4      (path row count)
     //  +0x774 fmov d1, #5.0   (height-of-N-rows comparison)
     //  +0x7a0 mov x0, #4      (insufficient space)
     //  +0x7a8 mov x0, #5      (enough space)
-    //  +0x774 uses float immediate: build via fmov encoding table (5.0->6.0 etc.)
+    //  +0x7b8 mov x0, #5      (4th path)
     struct { uint32_t off; uint32_t expect; uint32_t value; const char *what; } patches[] = {
         {0x558, 0xd2800103u, mov_imm_word(3, uint32_t(rows * 2)), "min clamp Smi"},
         {0x574, 0xd2800080u, mov_imm_word(0, uint32_t(rows)), "rows path A"},
-        {0x774, 0x1e629001u, 0x1e631001u, "fmov 5.0 -> 6.0"},  // only valid for rows==6
+        {0x774, 0x1e629001u, fmov_rows, "fmov rows compare"},
         {0x7a0, 0xd2800080u, mov_imm_word(0, uint32_t(rows)), "rows path B"},
         {0x7a8, 0xd28000a0u, mov_imm_word(0, uint32_t(rows)), "rows path C"},
         {0x7b8, 0xd28000a0u, mov_imm_word(0, uint32_t(rows)), "rows path D"},
@@ -466,7 +470,6 @@ void patch_row_caps(const std::vector<uint8_t> &debug) {
             LOGW("rowcap: %s @ +%#x unexpected %08x (want %08x); skip", pt.what, pt.off, cur, pt.expect);
             continue;
         }
-        if (pt.off == 0x774 && rows != 6) { LOGW("rowcap: fmov patch skipped rows=%d", rows); continue; }
         if (mprotect(reinterpret_cast<void *>(site & ~uintptr_t(4095)), 4096,
                      PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
             LOGE("rowcap: mprotect failed errno=%d", errno);
