@@ -248,7 +248,7 @@ constexpr char kProbeConfigPath[] = "/storage/emulated/0/Android/media/com.kewei
 // Tunables (also settable from the module's own SettingsActivity via config file;
 // fall back to system properties when no file is readable).
 std::atomic<int> g_cols{4};
-std::atomic<int> g_rows{7};
+std::atomic<int> g_rows{6};
 std::atomic<int> g_widthmode{2};
 std::atomic<int> g_hpad{0};     // horizontal padding in dp; 0 = disabled
 std::atomic<int> g_rowgap{0};   // extra cell height in dp; 0 = disabled
@@ -535,7 +535,7 @@ bool read_ui_config() {
     }
     LOGI("uiconfig: parsed columns=%d rows=%d widthmode=%d", cols, rows, wm);
     if (cols > 0) g_cols.store(clamp_int(cols, 3, 6, 4));
-    // rows fixed at 7 (folder preview height matches the 7-row layout in image 1)
+    // rows fixed at 6 (folder height fixed to the 6-row height in the screenshot)
     (void) rows;
     if (wm > 0) g_widthmode.store(clamp_int(wm, 0, 4, 2));
     if (hp >= 0) g_hpad.store(clamp_int(hp, 0, 50, 0));
@@ -548,7 +548,7 @@ bool read_ui_config() {
 void load_tunables() {
     if (read_ui_config()) return;
     g_cols.store(clamp_int(prop_int("debug.folderprobe.columns", 4), 3, 6, 4));
-    g_rows.store(7);
+    g_rows.store(6);
     g_widthmode.store(clamp_int(prop_int("debug.folderprobe.widthmode", 2), 0, 4, 2));
     g_hpad.store(clamp_int(prop_int("debug.folderprobe.hpad", 0), 0, 50, 0));
     g_rowgap.store(clamp_int(prop_int("debug.folderprobe.rowgap", 0), -60, 60, 0));
