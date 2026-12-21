@@ -422,6 +422,61 @@ void bypass_viewport_clamp(const std::vector<uint8_t> &debug) {
     LOGI("viewport: clamp branch patched to nop");
 }
 
+
+// ---------------------------------------------------------------------------
+// Row cap: calGridHeight hard-codes 4/5 rows on phones. Lift the caps to
+// debug.folderprobe.rows (default 6) by rewriting the immediate constants.
+// ---------------------------------------------------------------------------
+struct WordPatch { uint32_t off; uint32_t expect; uint32_t value; const char *what; };
+
+uint32_t mov_imm_word(uint32_t reg, uint32_t imm) {
+    return 0xd2800000u | ((imm & 0xfff) << 5) | (reg & 0x1f);
+}
+
+void patch_row_caps(const std::vector<uint8_t> &debug) {
+    const int rows = [] {
+        int v = prop_int("debug.folderprobe.rows", 6);
+        return (v < 3 || v > 8) ? 6 : v;
+    }();
+    uint32_t va = 0, size = 0;
+    if (!find_symbol(debug, "FolderGridViewGetxController.calGridHeight", &va, &size)) {
+        LOGW("rowcap: calGridHeight symbol not found");
+        return;
+    }
+    LOGI("rowcap: calGridHeight va=%#x size=%u rows=%d", va, size, rows);
+    // Source offsets verified against libapp 8.11.02 (Hex-Rays/objdump):
+    //  +0x558 mov x3, #8      (Smi 4: min clamp)
+    //  +0x574 mov x0, #4      (path row count)
+    //  +0x774 fmov d1, #5.0   (height-of-N-rows comparison)
+    //  +0x7a0 mov x0, #4      (insufficient space)
+    //  +0x7a8 mov x0, #5      (enough space)
+    //  +0x774 uses float immediate: build via fmov encoding table (5.0->6.0 etc.)
+    struct { uint32_t off; uint32_t expect; uint32_t value; const char *what; } patches[] = {
+        {0x558, 0xd2800103u, mov_imm_word(3, uint32_t(rows * 2)), "min clamp Smi"},
+        {0x574, 0xd2800080u, mov_imm_word(0, uint32_t(rows)), "rows path A"},
+        {0x774, 0x1e629001u, 0x1e631001u, "fmov 5.0 -> 6.0"},  // only valid for rows==6
+        {0x7a0, 0xd2800080u, mov_imm_word(0, uint32_t(rows)), "rows path B"},
+        {0x7a8, 0xd28000a0u, mov_imm_word(0, uint32_t(rows)), "rows path C"},
+    };
+    for (auto &pt : patches) {
+        const uintptr_t site = g_libapp_base + va + pt.off;
+        const uint32_t cur = *reinterpret_cast<const uint32_t *>(site);
+        if (cur != pt.expect) {
+            LOGW("rowcap: %s @ +%#x unexpected %08x (want %08x); skip", pt.what, pt.off, cur, pt.expect);
+            continue;
+        }
+        if (pt.off == 0x774 && rows != 6) { LOGW("rowcap: fmov patch skipped rows=%d", rows); continue; }
+        if (mprotect(reinterpret_cast<void *>(site & ~uintptr_t(4095)), 4096,
+                     PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+            LOGE("rowcap: mprotect failed errno=%d", errno);
+            continue;
+        }
+        *reinterpret_cast<uint32_t *>(site) = pt.value;
+        __builtin___clear_cache(reinterpret_cast<char *>(site), reinterpret_cast<char *>(site) + 4);
+        LOGI("rowcap: %s +%#x %08x -> %08x", pt.what, pt.off, cur, pt.value);
+    }
+}
+
 void dump_words(uintptr_t base, uint32_t va, int count) {
     for (int i = 0; i < count; i += 8) {
         char buf[256];
@@ -589,8 +644,9 @@ void apply_folder_patches(const char *loaded_name) {
         LOGW("apply: no exec cave found; width hook skipped");
     }
 
-    // Show all folder rows: bypass the viewport height clamp.
+    // Show all folder rows: bypass the viewport height clamp and lift row caps.
     bypass_viewport_clamp(debug);
+    patch_row_caps(debug);
 }
 
 void on_library_loaded(const char *name, void *handle) {
