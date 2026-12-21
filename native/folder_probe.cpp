@@ -368,6 +368,109 @@ bool install_width_hook(uintptr_t base, uintptr_t site, uint64_t cave_va) {
     return true;
 }
 
+
+// ---------------------------------------------------------------------------
+// Cached-column sync hook: entry trampoline for calGridWidth / _buildScrollableGrid.
+// Writes the folder columns Smi into the heap field [x26+0x78]+0x2730 before the
+// original function body reads it, so layout geometry uses the patched columns.
+// ---------------------------------------------------------------------------
+constexpr uint32_t kColSyncStubWords[42] = { 0xa9bf7bfdu, 0xd10483ffu, 0xa90007e0u, 0xa9010fe2u, 0xa90217e4u, 0xa9031fe6u, 0xa90427e8u, 0xa9052feau, 0xa90637ecu, 0xa9073feeu, 0xa90847f0u, 0xf9004bf2u, 0xad0507e0u, 0xad060fe2u, 0xad0717e4u, 0xad081fe6u, 0xaa1a03e0u, 0x580002b0u, 0xd63f0200u, 0xad481fe6u, 0xad4717e4u, 0xad460fe2u, 0xad4507e0u, 0xf9404bf2u, 0xa94847f0u, 0xa9473feeu, 0xa94637ecu, 0xa9452feau, 0xa94427e8u, 0xa9431fe6u, 0xa94217e4u, 0xa9410fe2u, 0xa94007e0u, 0x910483ffu, 0xa8c17bfdu, 0xa9bf79fdu, 0x58000090u, 0xd61f0200u, 0x11111111u, 0x11111111u, 0x22222222u, 0x22222222u };
+constexpr size_t kColSyncStubSize = sizeof(kColSyncStubWords);
+constexpr size_t kColSyncStubShift = 0x100;   // second stub slot inside the same cave page
+constexpr size_t kColSyncFieldOffset = 0x2730;  // heap field holding folderGridViewCol Smi
+constexpr uint32_t kStpX29X30X15 = 0xa9bf79fdu;  // stp x29, x30, [x15, #-0x10]!
+
+extern "C" void grid_col_sync_handler(uintptr_t x26) {
+    static std::atomic<int> hits{0};
+    const int n = hits.fetch_add(1, std::memory_order_relaxed);
+    const int cols = [] {
+        int v = prop_int("debug.folderprobe.columns", 4);
+        return (v < 3 || v > 6) ? 4 : v;
+    }();
+    const uintptr_t heap = *reinterpret_cast<const uintptr_t *>(x26 + 0x78);
+    int64_t old = 0;
+    if (heap > 0x10000) old = *reinterpret_cast<volatile int64_t *>(heap + kColSyncFieldOffset);
+    if (n < 24) LOGI("colsync hit=%d x26=%p heap=%p old=%lld cols=%d", n,
+                     reinterpret_cast<void *>(x26), reinterpret_cast<void *>(heap),
+                     (long long)old, cols);
+    if (heap > 0x10000 && (old == 6 || old == 8 || old == 10 || old == 12)) {
+        *reinterpret_cast<volatile int64_t *>(heap + kColSyncFieldOffset) = int64_t(cols * 2);
+        if (n < 24) LOGI("colsync wrote smi=%d", cols * 2);
+    }
+}
+
+bool patch_site_to_cave(uintptr_t site, uintptr_t cave) {
+    const int64_t delta = int64_t(cave) - int64_t(site);
+    if ((delta & 3) != 0 || delta > 0x7fffffc || delta < -0x8000000) {
+        LOGE("cave branch out of range site=%p cave=%p delta=%lld",
+             reinterpret_cast<void *>(site), reinterpret_cast<void *>(cave), (long long)delta);
+        return false;
+    }
+    const uint32_t branch = 0x14000000u | (uint32_t((delta >> 2) & 0x03ffffff));
+    const uintptr_t page = site & ~uintptr_t(4095);
+    if (mprotect(reinterpret_cast<void *>(page), 4096, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        LOGE("cave branch mprotect failed errno=%d", errno);
+        return false;
+    }
+    *reinterpret_cast<uint32_t *>(site) = branch;
+    __builtin___clear_cache(reinterpret_cast<char *>(site), reinterpret_cast<char *>(site) + 4);
+    return true;
+}
+
+bool install_col_sync_hook(const std::vector<uint8_t> &debug, const char *symbol) {
+    uint32_t va = 0, size = 0;
+    if (!find_symbol(debug, symbol, &va, &size)) {
+        LOGW("colsync: %s symbol not found", symbol);
+        return false;
+    }
+    const uintptr_t entry = g_libapp_base + va;
+    const uint32_t orig = *reinterpret_cast<const uint32_t *>(entry);
+    LOGI("colsync: %s va=%#x entry=%p orig=%08x", symbol, va, reinterpret_cast<void *>(entry), orig);
+    if (orig != kStpX29X30X15) {
+        LOGW("colsync: %s unexpected entry word %08x; skip", symbol, orig);
+        return false;
+    }
+    if (g_width_cave_va == 0) return false;
+    const uintptr_t cave = g_libapp_base + g_width_cave_va + kColSyncStubShift;
+    if (mprotect(reinterpret_cast<void *>(cave & ~uintptr_t(4095)), 4096,
+                 PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return false;
+    memcpy(reinterpret_cast<void *>(cave), kColSyncStubWords, kColSyncStubSize);
+    const uint64_t handler = uint64_t(reinterpret_cast<uintptr_t>(&grid_col_sync_handler));
+    const uint64_t ret = uint64_t(entry + 4);
+    memcpy(reinterpret_cast<void *>(cave + kWidthStubLitHandler), &handler, 8);
+    memcpy(reinterpret_cast<void *>(cave + kWidthStubLitReturn), &ret, 8);
+    __builtin___clear_cache(reinterpret_cast<char *>(cave), reinterpret_cast<char *>(cave) + kColSyncStubSize);
+    if (!patch_site_to_cave(entry, cave)) return false;
+    LOGI("colsync: hooked %s entry=%p -> cave=%p", symbol, reinterpret_cast<void *>(entry),
+         reinterpret_cast<void *>(cave));
+    return true;
+}
+
+void bypass_viewport_clamp(const std::vector<uint8_t> &debug) {
+    uint32_t va = 0, size = 0;
+    if (!find_symbol(debug, "FolderGridViewGetxController.calGridViewportHeight", &va, &size)) {
+        LOGW("viewport: symbol not found");
+        return;
+    }
+    LOGI("viewport: va=%#x size=%u", va, size);
+    if (size <= 0x98) { LOGW("viewport: function too small (%u)", size); return; }
+    const uintptr_t site = g_libapp_base + va + 0x98;
+    const uint32_t orig = *reinterpret_cast<const uint32_t *>(site);
+    LOGI("viewport: clamp branch site=%p orig=%08x", reinterpret_cast<void *>(site), orig);
+    if (orig != 0x540000a1u) {
+        LOGW("viewport: unexpected branch word %08x; skip", orig);
+        return;
+    }
+    if (mprotect(reinterpret_cast<void *>(site & ~uintptr_t(4095)), 4096,
+                 PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        LOGE("viewport: mprotect failed errno=%d", errno);
+        return;
+    }
+    *reinterpret_cast<uint32_t *>(site) = 0xd503201fu;  // nop
+    __builtin___clear_cache(reinterpret_cast<char *>(site), reinterpret_cast<char *>(site) + 4);
+    LOGI("viewport: clamp branch patched to nop");
+}
+
 void dump_words(uintptr_t base, uint32_t va, int count) {
     for (int i = 0; i < count; i += 8) {
         char buf[256];
@@ -534,6 +637,13 @@ void apply_folder_patches(const char *loaded_name) {
     } else {
         LOGW("apply: no exec cave found; width hook skipped");
     }
+
+    // Third patch: sync cached folder columns field before layout functions read it.
+    install_col_sync_hook(debug, "FolderGridViewGetxController.calGridWidth");
+    install_col_sync_hook(debug, "FolderGridView._buildScrollableGrid");
+
+    // Fourth patch: bypass the viewport height clamp (b.ne -> nop).
+    bypass_viewport_clamp(debug);
 }
 
 void on_library_loaded(const char *name, void *handle) {
