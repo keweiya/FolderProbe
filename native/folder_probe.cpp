@@ -618,9 +618,7 @@ void start_ui_watcher() {
 // and row spacing hook (folderCellHeight): light trampolines that call a C
 // handler for the returned double.
 // ---------------------------------------------------------------------------
-constexpr uint32_t kPadStubWords[14] = {0xd10043ffu, 0xf90003e0u, 0x58000110u, 0xd63f0200u,
-    0xf94003e0u, 0x910043ffu, 0xfc007000u, 0x580000b0u, 0xd61f0200u, 0xd503201fu,
-    0x11111111u, 0x11111111u, 0x22222222u, 0x22222222u};
+constexpr uint32_t kPadStubWords[16] = {0xd10083ffu, 0xa9007befu, 0xf9000be0u, 0x58000130u, 0xd63f0200u, 0xf9400be0u, 0xa9407befu, 0x910083ffu, 0xfc007000u, 0x580000b0u, 0xd61f0200u, 0xd503201fu, 0x11111111u, 0x11111111u, 0x22222222u, 0x22222222u};
 constexpr uint32_t kCellHStubWords[12] = {0xd10043ffu, 0xfc407020u, 0xaa0103e0u, 0x580000b0u,
     0xd63f0200u, 0x910043ffu, 0x58000090u, 0xd61f0200u, 0x11111111u, 0x11111111u,
     0x22222222u, 0x22222222u};
@@ -685,12 +683,8 @@ bool install_word_stub(uintptr_t site, uint32_t expect, const uint32_t *words, s
 // FolderGridViewGetxController.calItemSpacing. Both layout and the open/close
 // animation read this field, so a consistent delta keeps them aligned.
 // ---------------------------------------------------------------------------
-constexpr uint32_t kRowSp0Words[14] = {0xd10043ffu, 0xf90003e0u, 0x58000110u, 0xd63f0200u,
-    0xf94003e0u, 0x910043ffu, 0xfc03b000u, 0x580000b0u, 0xd61f0200u, 0xd503201fu,
-    0x11111111u, 0x11111111u, 0x22222222u, 0x22222222u};
-constexpr uint32_t kRowSp1Words[14] = {0xd10043ffu, 0xf90003e1u, 0xaa0103e0u, 0x580000f0u,
-    0xd63f0200u, 0xf94003e1u, 0x910043ffu, 0xfc03b020u, 0x58000090u, 0xd61f0200u,
-    0x11111111u, 0x11111111u, 0x22222222u, 0x22222222u};
+constexpr uint32_t kRowSp0Words[16] = {0xd10083ffu, 0xa9007befu, 0xf9000be0u, 0x58000130u, 0xd63f0200u, 0xf9400be0u, 0xa9407befu, 0x910083ffu, 0xfc03b000u, 0x580000b0u, 0xd61f0200u, 0xd503201fu, 0x11111111u, 0x11111111u, 0x22222222u, 0x22222222u};
+constexpr uint32_t kRowSp1Words[16] = {0xd10083ffu, 0xa9007befu, 0xf9000be1u, 0xaa0103e0u, 0x58000110u, 0xd63f0200u, 0xf9400be1u, 0xa9407befu, 0x910083ffu, 0xfc03b020u, 0x58000090u, 0xd61f0200u, 0x11111111u, 0x11111111u, 0x22222222u, 0x22222222u};
 
 extern "C" double rowsp_hook_handler(void *base, double orig) {
     const int rg = g_rowgap.load();
@@ -722,9 +716,9 @@ void install_row_spacing_hooks(const std::vector<uint8_t> &debug) {
         const uintptr_t site = g_libapp_base + va + st.off;
         const uintptr_t cave = cave0 + 0x300 + uintptr_t(slot) * 0x80;
         bool ok = st.x1
-            ? install_word_stub(site, st.expect, kRowSp1Words, 14, 0x28, 0x30,
+            ? install_word_stub(site, st.expect, kRowSp1Words, 16, 0x30, 0x38,
                                 reinterpret_cast<uintptr_t>(&rowsp_hook_handler), cave)
-            : install_word_stub(site, st.expect, kRowSp0Words, 14, 0x28, 0x30,
+            : install_word_stub(site, st.expect, kRowSp0Words, 16, 0x30, 0x38,
                                 reinterpret_cast<uintptr_t>(&rowsp_hook_handler), cave);
         if (ok) LOGI("rowsp: hooked store at +%#x", st.off);
         ++slot;
@@ -744,7 +738,7 @@ void install_padding_and_rowgap_hooks(const std::vector<uint8_t> &debug, bool wi
         if (!find_symbol(debug, pd.sym, &va, &sz)) { LOGW("pad: %s missing", pd.sym); continue; }
         const uintptr_t site = g_libapp_base + va + 0x90;
         uintptr_t cave = cave0 + 0x200 + uintptr_t(slot) * 0x80;
-        if (install_word_stub(site, pd.expect, kPadStubWords, 14, 0x28, 0x30,
+        if (install_word_stub(site, pd.expect, kPadStubWords, 16, 0x30, 0x38,
                               reinterpret_cast<uintptr_t>(&pad_hook_handler), cave)) {
             LOGI("pad: %s hooked (site +0x90)", pd.sym);
         }
@@ -770,8 +764,7 @@ void install_padding_and_rowgap_hooks(const std::vector<uint8_t> &debug, bool wi
 // FolderGridViewGetxController.calGridHeight (>0 in config, dp). The hook
 // replaces both ret instructions with a trampoline that calls the C handler.
 // ---------------------------------------------------------------------------
-constexpr uint32_t kGridHeightStubWords[10] = {0xd10083ffu, 0xf9000bfeu, 0x580000d0u, 0xd63f0200u,
-    0xf9400bfeu, 0x910083ffu, 0xd65f03c0u, 0xd503201fu, 0u, 0u};
+constexpr uint32_t kGridHeightStubWords[10] = {0xd10083ffu, 0xa9007befu, 0x580000d0u, 0xd63f0200u, 0xa9407befu, 0x910083ffu, 0xd65f03c0u, 0xd503201fu, 0x11111111u, 0x11111111u};
 
 extern "C" double gridheight_handler(double orig) {
     static std::atomic<int> hits{0};
