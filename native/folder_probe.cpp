@@ -457,6 +457,7 @@ void patch_row_caps(const std::vector<uint8_t> &debug) {
         {0x774, 0x1e629001u, 0x1e631001u, "fmov 5.0 -> 6.0"},  // only valid for rows==6
         {0x7a0, 0xd2800080u, mov_imm_word(0, uint32_t(rows)), "rows path B"},
         {0x7a8, 0xd28000a0u, mov_imm_word(0, uint32_t(rows)), "rows path C"},
+        {0x7b8, 0xd28000a0u, mov_imm_word(0, uint32_t(rows)), "rows path D"},
     };
     for (auto &pt : patches) {
         const uintptr_t site = g_libapp_base + va + pt.off;
