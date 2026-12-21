@@ -675,6 +675,58 @@ bool install_word_stub(uintptr_t site, uint32_t expect, const uint32_t *words, s
     return true;
 }
 
+
+// ---------------------------------------------------------------------------
+// Row spacing: hook the three stores of the row-spacing field (+0x3b) in
+// FolderGridViewGetxController.calItemSpacing. Both layout and the open/close
+// animation read this field, so a consistent delta keeps them aligned.
+// ---------------------------------------------------------------------------
+constexpr uint32_t kRowSp0Words[14] = {0xd10043ffu, 0xf90003e0u, 0x58000110u, 0xd63f0200u,
+    0xf94003e0u, 0x910043ffu, 0xfc03b000u, 0x580000b0u, 0xd61f0200u, 0xd503201fu,
+    0x11111111u, 0x11111111u, 0x22222222u, 0x22222222u};
+constexpr uint32_t kRowSp1Words[14] = {0xd10043ffu, 0xf90003e1u, 0xaa0103e0u, 0x580000f0u,
+    0xd63f0200u, 0xf94003e1u, 0x910043ffu, 0xfc03b020u, 0x58000090u, 0xd61f0200u,
+    0x11111111u, 0x11111111u, 0x22222222u, 0x22222222u};
+
+extern "C" double rowsp_hook_handler(void *base, double orig) {
+    const int rg = g_rowgap.load();
+    if (rg == 0) return orig;
+    double v = orig + double(rg);
+    if (v < 0.0) v = 0.0;
+    static std::atomic<int> hits{0};
+    const int n = hits.fetch_add(1, std::memory_order_relaxed);
+    if (n < 8) LOGI("rowsp hit=%d orig=%.3f -> %.3f (delta %d)", n, orig, v, rg);
+    return v;
+}
+
+void install_row_spacing_hooks(const std::vector<uint8_t> &debug) {
+    if (g_width_cave_va == 0) return;
+    uint32_t va = 0, sz = 0;
+    if (!find_symbol(debug, "FolderGridViewGetxController.calItemSpacing", &va, &sz)) {
+        LOGW("rowsp: calItemSpacing symbol not found");
+        return;
+    }
+    LOGI("rowsp: calItemSpacing va=%#x size=%u", va, sz);
+    const uintptr_t cave0 = g_libapp_base + g_width_cave_va;
+    struct { uint32_t off; uint32_t expect; bool x1; } sites[] = {
+        {0xdc, 0xfc03b000u, false},   // stur d0, [x0, #0x3b]
+        {0x100, 0xfc03b020u, true},   // stur d0, [x1, #0x3b]
+        {0x118, 0xfc03b020u, true},   // stur d0, [x1, #0x3b]
+    };
+    int slot = 0;
+    for (auto &st : sites) {
+        const uintptr_t site = g_libapp_base + va + st.off;
+        const uintptr_t cave = cave0 + 0x300 + uintptr_t(slot) * 0x80;
+        bool ok = st.x1
+            ? install_word_stub(site, st.expect, kRowSp1Words, 14, 0x28, 0x30,
+                                reinterpret_cast<uintptr_t>(&rowsp_hook_handler), cave)
+            : install_word_stub(site, st.expect, kRowSp0Words, 14, 0x28, 0x30,
+                                reinterpret_cast<uintptr_t>(&rowsp_hook_handler), cave);
+        if (ok) LOGI("rowsp: hooked store at +%#x", st.off);
+        ++slot;
+    }
+}
+
 void install_padding_and_rowgap_hooks(const std::vector<uint8_t> &debug, bool with_rowgap) {
     if (g_width_cave_va == 0) { LOGW("pad/rowgap: no cave"); return; }
     const uintptr_t cave0 = g_libapp_base + g_width_cave_va;
@@ -880,6 +932,7 @@ void apply_folder_patches(const char *loaded_name) {
     bypass_viewport_clamp(debug);
     patch_row_caps(debug);
     install_padding_and_rowgap_hooks(debug, /*with_rowgap=*/false);
+    install_row_spacing_hooks(debug);
     static std::atomic<bool> watcher_started{false};
     if (!watcher_started.exchange(true)) start_ui_watcher();
 }
