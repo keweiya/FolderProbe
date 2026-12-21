@@ -18,6 +18,7 @@
 #include <sys/system_properties.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -241,6 +242,7 @@ bool find_symbol(const std::vector<uint8_t> &elf, const char *name, uint32_t *ou
 // Locate libapp.so base address and the launcher APK path.
 // ---------------------------------------------------------------------------
 uintptr_t g_libapp_base = 0;
+uint64_t g_width_cave_va = 0;
 std::string g_libapp_name;
 
 int phdr_callback(struct dl_phdr_info *info, size_t, void *) {
@@ -274,6 +276,96 @@ std::string find_launcher_apk() {
     }
     fclose(f);
     return found;
+}
+
+
+// ---------------------------------------------------------------------------
+// Width hook: trampoline for FolderConfigHandler.handle+0x32c (cell width load)
+// ---------------------------------------------------------------------------
+// Generated from stub.S (AArch64): saves volatile regs, calls folder_width_handler(x29),
+// restores, then replays the original `ldur d0, [x29, #-0x40]` and branches back.
+constexpr uint32_t kWidthStubWords[42] = { 0xa9bf7bfdu, 0xd10483ffu, 0xa90007e0u, 0xa9010fe2u, 0xa90217e4u, 0xa9031fe6u, 0xa90427e8u, 0xa9052feau, 0xa90637ecu, 0xa9073feeu, 0xa90847f0u, 0xf9004bf2u, 0xad0507e0u, 0xad060fe2u, 0xad0717e4u, 0xad081fe6u, 0xaa1d03e0u, 0x580002b0u, 0xd63f0200u, 0xad481fe6u, 0xad4717e4u, 0xad460fe2u, 0xad4507e0u, 0xf9404bf2u, 0xa94847f0u, 0xa9473feeu, 0xa94637ecu, 0xa9452feau, 0xa94427e8u, 0xa9431fe6u, 0xa94217e4u, 0xa9410fe2u, 0xa94007e0u, 0x910483ffu, 0xa8c17bfdu, 0xfc5c03a0u, 0x58000090u, 0xd61f0200u, 0x11111111u, 0x11111111u, 0x22222222u, 0x22222222u };
+constexpr size_t kWidthStubSize = sizeof(kWidthStubWords);
+constexpr size_t kWidthStubLitHandler = 0x98;
+constexpr size_t kWidthStubLitReturn = 0xa0;
+
+extern "C" void folder_width_handler(uintptr_t fp) {
+    static std::atomic<int> hits{0};
+    const int n = hits.fetch_add(1, std::memory_order_relaxed);
+    if (n >= 40) return;
+    const double width = *reinterpret_cast<const double *>(fp - 0x40);
+    const double height = *reinterpret_cast<const double *>(fp - 0x48);
+    const double d38 = *reinterpret_cast<const double *>(fp - 0x38);
+    const double d30 = *reinterpret_cast<const double *>(fp - 0x30);
+    const double d28 = *reinterpret_cast<const double *>(fp - 0x28);
+    const uintptr_t config = *reinterpret_cast<const uintptr_t *>(fp - 0x18);
+    double limit = 0;
+    if (config > 0x10000) memcpy(&limit, reinterpret_cast<const void *>(config + 0xb), 8);
+    LOGI("width_hook hit=%d fp=%p config=%p limit=%.3f width=%.3f height=%.3f d38=%.3f d30=%.3f d28=%.3f",
+         n, reinterpret_cast<void *>(fp), reinterpret_cast<void *>(config), limit, width, height,
+         d38, d30, d28);
+}
+
+uint64_t find_exec_cave(int fd, uint64_t base_off) {
+    Elf64_Ehdr eh {};
+    if (pread(fd, &eh, sizeof(eh), off_t(base_off)) != ssize_t(sizeof(eh))) return 0;
+    if (eh.e_phnum == 0 || eh.e_phnum > 32) return 0;
+    std::vector<Elf64_Phdr> ph(eh.e_phnum);
+    if (pread(fd, ph.data(), eh.e_phnum * sizeof(Elf64_Phdr), off_t(base_off + eh.e_phoff)) !=
+        ssize_t(eh.e_phnum * sizeof(Elf64_Phdr))) return 0;
+    for (const auto &p : ph) {
+        if (p.p_type != PT_LOAD || !(p.p_flags & PF_X)) continue;
+        const uint64_t end = p.p_vaddr + p.p_filesz;
+        const uint64_t aligned = (end + 15) & ~uint64_t(15);
+        const uint64_t page_end = (end + 4095) & ~uint64_t(4095);
+        if (page_end - aligned < kWidthStubSize + 16) continue;
+        std::vector<uint8_t> buf(kWidthStubSize);
+        if (pread(fd, buf.data(), buf.size(), off_t(base_off + aligned)) != ssize_t(buf.size()))
+            continue;
+        bool zero = true;
+        for (uint8_t c : buf) if (c != 0) { zero = false; break; }
+        if (!zero) continue;
+        LOGI("cave: exec seg vaddr=%#llx filesz=%#llx end=%#llx cave_va=%#llx slack=%llu",
+             (unsigned long long)p.p_vaddr, (unsigned long long)p.p_filesz,
+             (unsigned long long)end, (unsigned long long)aligned,
+             (unsigned long long)(page_end - aligned));
+        return aligned;
+    }
+    return 0;
+}
+
+bool install_width_hook(uintptr_t base, uintptr_t site, uint64_t cave_va) {
+    const uintptr_t cave = base + uintptr_t(cave_va);
+    const uintptr_t cave_page = cave & ~uintptr_t(4095);
+    if (mprotect(reinterpret_cast<void *>(cave_page), 4096, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        LOGE("width hook: mprotect cave failed errno=%d", errno);
+        return false;
+    }
+    memcpy(reinterpret_cast<void *>(cave), kWidthStubWords, kWidthStubSize);
+    const uint64_t handler = reinterpret_cast<uint64_t>(reinterpret_cast<uintptr_t>(&folder_width_handler));
+    const uint64_t ret = uint64_t(site + 4);
+    memcpy(reinterpret_cast<void *>(cave + kWidthStubLitHandler), &handler, 8);
+    memcpy(reinterpret_cast<void *>(cave + kWidthStubLitReturn), &ret, 8);
+    __builtin___clear_cache(reinterpret_cast<char *>(cave), reinterpret_cast<char *>(cave) + kWidthStubSize);
+
+    const int64_t delta = int64_t(cave) - int64_t(site);
+    if ((delta & 3) != 0 || delta > 0x7fffffc || delta < -0x8000000) {
+        LOGE("width hook: branch out of range site=%p cave=%p delta=%lld",
+             reinterpret_cast<void *>(site), reinterpret_cast<void *>(cave), (long long)delta);
+        return false;
+    }
+    const uint32_t branch = 0x14000000u | (uint32_t((delta >> 2) & 0x03ffffff));
+    const uintptr_t site_page = site & ~uintptr_t(4095);
+    if (mprotect(reinterpret_cast<void *>(site_page), 4096, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        LOGE("width hook: mprotect site failed errno=%d", errno);
+        return false;
+    }
+    *reinterpret_cast<uint32_t *>(site) = branch;
+    __builtin___clear_cache(reinterpret_cast<char *>(site), reinterpret_cast<char *>(site) + 4);
+    LOGI("width hook installed site=%p -> cave=%p branch=%08x handler=%p ret=%p",
+         reinterpret_cast<void *>(site), reinterpret_cast<void *>(cave), branch,
+         reinterpret_cast<void *>(handler), reinterpret_cast<void *>(ret));
+    return true;
 }
 
 void dump_words(uintptr_t base, uint32_t va, int count) {
@@ -381,6 +473,7 @@ void apply_folder_patches(const char *loaded_name) {
         close(fd);
         return;
     }
+    if (g_width_cave_va == 0) g_width_cave_va = find_exec_cave(fd, entry.data_offset);
     close(fd);
 
     std::vector<uint8_t> debug;
@@ -421,6 +514,26 @@ void apply_folder_patches(const char *loaded_name) {
     *reinterpret_cast<uint32_t *>(site) = patched;
     __builtin___clear_cache(reinterpret_cast<char *>(site), reinterpret_cast<char *>(site) + 4);
     LOGI("apply: patched columns %08x -> %08x (%d cols)", orig, patched, cols);
+
+    // Second patch: cell-width hook at FolderConfigHandler.handle+0x32c.
+    uint32_t width_va = 0, width_size = 0;
+    if (!find_symbol(debug, "FolderConfigHandler.handle", &width_va, &width_size)) {
+        LOGW("apply: FolderConfigHandler.handle symbol not found; width hook skipped");
+        return;
+    }
+    LOGI("apply: FolderConfigHandler.handle va=%#x size=%u", width_va, width_size);
+    const uintptr_t width_site = g_libapp_base + width_va + 0x32c;
+    const uint32_t width_orig = *reinterpret_cast<const uint32_t *>(width_site);
+    LOGI("apply: width site=%p orig=%08x", reinterpret_cast<void *>(width_site), width_orig);
+    if (width_orig != 0xfc5c03a0u) {
+        LOGW("apply: width site unexpected word %08x; skip", width_orig);
+        return;
+    }
+    if (g_width_cave_va != 0) {
+        install_width_hook(g_libapp_base, width_site, g_width_cave_va);
+    } else {
+        LOGW("apply: no exec cave found; width hook skipped");
+    }
 }
 
 void on_library_loaded(const char *name, void *handle) {
