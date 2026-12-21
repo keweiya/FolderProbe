@@ -44,7 +44,7 @@ public final class SettingsActivity extends Activity {
         colsLabel = new TextView(this);
         colsLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         root.addView(colsLabel);
-        root.addView(seek(2, 4, columns, v -> { columns = v + 3; refresh(); }));
+        root.addView(seek(0, 3, columns - 3, v -> { columns = v + 3; refresh(); }));
 
         rowsLabel = new TextView(this);
         rowsLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
