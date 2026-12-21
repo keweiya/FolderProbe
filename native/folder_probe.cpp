@@ -186,7 +186,8 @@ bool xz_decompress(const std::vector<uint8_t> &in, std::vector<uint8_t> *out) {
     enum xz_ret ret = XZ_OK;
     for (int round = 0; round < 8192; ++round) {
         ret = xz_dec_run(dec, &b);
-        if (ret == XZ_STREAM_END || ret != XZ_OK) break;
+        if (ret == XZ_UNSUPPORTED_CHECK) continue;  // check type unknown; keep decoding
+        if (ret != XZ_OK) break;
     }
     xz_dec_end(dec);
     if (ret != XZ_STREAM_END) {
