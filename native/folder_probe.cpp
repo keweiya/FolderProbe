@@ -531,7 +531,7 @@ bool read_ui_config() {
     if (rows > 0) g_rows.store(clamp_int(rows, 3, 8, 6));
     if (wm > 0) g_widthmode.store(clamp_int(wm, 0, 4, 2));
     if (hp >= 0) g_hpad.store(clamp_int(hp, 0, 50, 0));
-    if (rg >= 0) g_rowgap.store(clamp_int(rg, 0, 100, 0));
+    if (rg != -999) g_rowgap.store(clamp_int(rg, -60, 60, 0));
     return true;
 }
 
@@ -541,7 +541,7 @@ void load_tunables() {
     g_rows.store(clamp_int(prop_int("debug.folderprobe.rows", 6), 3, 8, 6));
     g_widthmode.store(clamp_int(prop_int("debug.folderprobe.widthmode", 2), 0, 4, 2));
     g_hpad.store(clamp_int(prop_int("debug.folderprobe.hpad", 0), 0, 50, 0));
-    g_rowgap.store(clamp_int(prop_int("debug.folderprobe.rowgap", 0), 0, 100, 0));
+    g_rowgap.store(clamp_int(prop_int("debug.folderprobe.rowgap", 0), -60, 60, 0));
     LOGI("uiconfig: missing; props columns=%d rows=%d widthmode=%d", g_cols.load(), g_rows.load(),
          g_widthmode.load());
 }
@@ -617,9 +617,10 @@ extern "C" double pad_hook_handler(void *obj, double orig) {
 }
 
 extern "C" double cellh_hook_handler(void *obj, double orig) {
-    const int rg = g_rowgap.load();
-    if (rg <= 0) return orig;
-    return orig + double(rg);
+    const int rg = g_rowgap.load();  // signed delta in dp; 0 = untouched
+    if (rg == 0) return orig;
+    const double v = orig + double(rg);
+    return v > 4.0 ? v : 4.0;
 }
 
 bool install_word_stub(uintptr_t site, uint32_t expect, const uint32_t *words, size_t nwords,

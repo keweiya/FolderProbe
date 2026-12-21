@@ -21,7 +21,7 @@ public final class SettingsActivity extends Activity {
     private int columns = 4;
     private int rows = 6;
     private int hpad = 0;
-    private int rowgap = 0;
+    private int rowgap = 0;  // signed delta in dp; slider shown as rowgap + 50
     private TextView colsLabel;
     private TextView rowsLabel;
     private TextView hpadLabel;
@@ -59,7 +59,7 @@ public final class SettingsActivity extends Activity {
         rowgapLabel = new TextView(this);
         rowgapLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         root.addView(rowgapLabel);
-        root.addView(seek(0, 100, rowgap, v -> { rowgap = v; refresh(); }));
+        root.addView(seek(0, 100, rowgap + 50, v -> { rowgap = v - 50; refresh(); }));
 
         Button save = new Button(this);
         save.setText("保存并应用");
@@ -90,7 +90,7 @@ public final class SettingsActivity extends Activity {
         colsLabel.setText("文件夹列数: " + columns);
         rowsLabel.setText("文件夹行数: " + rows);
         hpadLabel.setText("水平边距: " + (hpad == 0 ? "关闭" : hpad + " dp"));
-        rowgapLabel.setText("行间距: " + (rowgap == 0 ? "关闭" : rowgap + " dp"));
+        rowgapLabel.setText("行间距: " + (rowgap == 0 ? "默认" : (rowgap > 0 ? "+" : "") + rowgap + " dp"));
     }
 
     private File configFile() {
@@ -112,7 +112,7 @@ public final class SettingsActivity extends Activity {
                 if ("columns".equals(kv[0])) columns = Math.max(3, Math.min(6, v));
                 else if ("rows".equals(kv[0])) rows = Math.max(3, Math.min(8, v));
                 else if ("hpad".equals(kv[0])) hpad = Math.max(0, Math.min(50, v));
-                else if ("rowgap".equals(kv[0])) rowgap = Math.max(0, Math.min(100, v));
+                else if ("rowgap".equals(kv[0])) rowgap = Math.max(-60, Math.min(60, v));
             }
         } catch (Throwable ignored) { }
     }
