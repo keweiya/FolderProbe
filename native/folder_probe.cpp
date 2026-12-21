@@ -532,7 +532,8 @@ bool read_ui_config() {
     }
     LOGI("uiconfig: parsed columns=%d rows=%d widthmode=%d", cols, rows, wm);
     if (cols > 0) g_cols.store(clamp_int(cols, 3, 6, 4));
-    if (rows > 0) g_rows.store(clamp_int(rows, 3, 6, 6));
+    // rows is fixed at 6 now (user asked to drop the setting; 6 rows animation is stable)
+    (void) rows;
     if (wm > 0) g_widthmode.store(clamp_int(wm, 0, 4, 2));
     if (hp >= 0) g_hpad.store(clamp_int(hp, 0, 50, 0));
     if (rg != -999) g_rowgap.store(clamp_int(rg, -60, 60, 0));
@@ -543,7 +544,7 @@ bool read_ui_config() {
 void load_tunables() {
     if (read_ui_config()) return;
     g_cols.store(clamp_int(prop_int("debug.folderprobe.columns", 4), 3, 6, 4));
-    g_rows.store(clamp_int(prop_int("debug.folderprobe.rows", 6), 3, 6, 6));
+    g_rows.store(6);
     g_widthmode.store(clamp_int(prop_int("debug.folderprobe.widthmode", 2), 0, 4, 2));
     g_hpad.store(clamp_int(prop_int("debug.folderprobe.hpad", 0), 0, 50, 0));
     g_rowgap.store(clamp_int(prop_int("debug.folderprobe.rowgap", 0), -60, 60, 0));
@@ -674,7 +675,7 @@ bool install_word_stub(uintptr_t site, uint32_t expect, const uint32_t *words, s
     return true;
 }
 
-void install_padding_and_rowgap_hooks(const std::vector<uint8_t> &debug) {
+void install_padding_and_rowgap_hooks(const std::vector<uint8_t> &debug, bool with_rowgap) {
     if (g_width_cave_va == 0) { LOGW("pad/rowgap: no cave"); return; }
     const uintptr_t cave0 = g_libapp_base + g_width_cave_va;
     struct { const char *sym; uint32_t expect; } pads[] = {
@@ -694,6 +695,7 @@ void install_padding_and_rowgap_hooks(const std::vector<uint8_t> &debug) {
         ++slot;
     }
     uint32_t va = 0, sz = 0;
+    if (!with_rowgap) return;
     if (!find_symbol(debug, "FolderGridViewGetxController.folderCellHeight", &va, &sz)) {
         LOGW("rowgap: folderCellHeight missing");
         return;
@@ -877,7 +879,7 @@ void apply_folder_patches(const char *loaded_name) {
     // Show all folder rows: bypass the viewport height clamp and lift row caps.
     bypass_viewport_clamp(debug);
     patch_row_caps(debug);
-    install_padding_and_rowgap_hooks(debug);
+    install_padding_and_rowgap_hooks(debug, /*with_rowgap=*/false);
     static std::atomic<bool> watcher_started{false};
     if (!watcher_started.exchange(true)) start_ui_watcher();
 }

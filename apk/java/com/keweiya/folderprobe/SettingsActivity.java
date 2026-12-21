@@ -46,20 +46,10 @@ public final class SettingsActivity extends Activity {
         root.addView(colsLabel);
         root.addView(seek(0, 3, columns - 3, v -> { columns = v + 3; refresh(); }));
 
-        rowsLabel = new TextView(this);
-        rowsLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        root.addView(rowsLabel);
-        root.addView(seek(0, 3, rows - 3, v -> { rows = v + 3; refresh(); }));
-
         hpadLabel = new TextView(this);
         hpadLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         root.addView(hpadLabel);
         root.addView(seek(0, 50, hpad, v -> { hpad = v; refresh(); }));
-
-        rowgapLabel = new TextView(this);
-        rowgapLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        root.addView(rowgapLabel);
-        root.addView(seek(0, 100, rowgap + 50, v -> { rowgap = v - 50; refresh(); }));
 
         Button save = new Button(this);
         save.setText("保存并应用");
@@ -98,9 +88,7 @@ public final class SettingsActivity extends Activity {
 
     private void refresh() {
         colsLabel.setText("文件夹列数: " + columns);
-        rowsLabel.setText("文件夹行数: " + rows);
         hpadLabel.setText("水平边距: " + (hpad == 0 ? "关闭" : hpad + " dp"));
-        rowgapLabel.setText("行间距: " + (rowgap == 0 ? "默认" : (rowgap > 0 ? "+" : "") + rowgap + " dp"));
     }
 
     private File configFile() {
@@ -129,8 +117,8 @@ public final class SettingsActivity extends Activity {
 
     private void save(long restartNonce) {
         try (FileOutputStream out = new FileOutputStream(configFile())) {
-            String text = "columns=" + columns + "\nrows=" + rows
-                    + "\nhpad=" + hpad + "\nrowgap=" + rowgap + "\nwidthmode=2\n"
+            String text = "columns=" + columns
+                    + "\nhpad=" + hpad + "\nwidthmode=2\n"
                     + (restartNonce > 0 ? "restart=" + restartNonce + "\n" : "");
             out.write(text.getBytes(StandardCharsets.UTF_8));
         } catch (Throwable t) {
