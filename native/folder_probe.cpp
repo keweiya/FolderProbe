@@ -25,6 +25,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 extern "C" {
@@ -242,6 +243,20 @@ bool find_symbol(const std::vector<uint8_t> &elf, const char *name, uint32_t *ou
 // Locate libapp.so base address and the launcher APK path.
 // ---------------------------------------------------------------------------
 uintptr_t g_libapp_base = 0;
+constexpr char kProbeConfigPath[] = "/storage/emulated/0/Android/media/com.keweiya.folderprobe/config.txt";
+// Tunables (also settable from the module's own SettingsActivity via config file;
+// fall back to system properties when no file is readable).
+std::atomic<int> g_cols{4};
+std::atomic<int> g_rows{6};
+std::atomic<int> g_widthmode{2};
+uintptr_t g_col_site = 0;
+bool g_col_patched = false;
+bool g_rows_patched = false;
+uint32_t g_rows_base_va = 0;
+int g_cols_last = -1;
+int g_rows_last = -1;
+int g_widthmode_last = -1;
+
 uint64_t g_width_cave_va = 0;
 std::string g_libapp_name;
 
@@ -312,9 +327,8 @@ extern "C" void folder_width_handler(uintptr_t fp, uintptr_t x28, uintptr_t x27)
     if (n < 40) LOGI("width_hook hit=%d limit=%.3f width=%.3f height=%.3f f1b=%llu f2b=%.3f w7=%u w9=%u w12=%u x28=%p",
                      n, limit, width, height, (unsigned long long)f1b, f2b, w7, w9, w12,
                      reinterpret_cast<void *>(x28));
-    const int mode = prop_int("debug.folderprobe.widthmode", 0);
-    int cols = prop_int("debug.folderprobe.columns", 4);
-    if (cols < 3 || cols > 6) cols = 4;
+    const int mode = g_widthmode.load();
+    const int cols = g_cols.load();
     if (mode > 0 && cols >= 3 && limit > 50) {
         const double margin = (mode == 1) ? 4.0 : 12.0;
         double gap = 0.0;
@@ -434,16 +448,16 @@ uint32_t mov_imm_word(uint32_t reg, uint32_t imm) {
 }
 
 void patch_row_caps(const std::vector<uint8_t> &debug) {
-    const int rows = [] {
-        int v = prop_int("debug.folderprobe.rows", 6);
-        return (v < 3 || v > 8) ? 6 : v;
-    }();
+    const int rows = g_rows.load();
     uint32_t va = 0, size = 0;
     if (!find_symbol(debug, "FolderGridViewGetxController.calGridHeight", &va, &size)) {
         LOGW("rowcap: calGridHeight symbol not found");
         return;
     }
     LOGI("rowcap: calGridHeight va=%#x size=%u rows=%d", va, size, rows);
+    g_rows_base_va = va;
+    g_rows_patched = true;
+    g_rows_last = rows;
     // fmov d1, #N.0 encodings for N=3..8 (assembled with GNU as).
     static const uint32_t kFmovRows[6] = {
         0x1e611001u, 0x1e621001u, 0x1e629001u, 0x1e631001u, 0x1e639001u, 0x1e641001u};
@@ -479,6 +493,95 @@ void patch_row_caps(const std::vector<uint8_t> &debug) {
         __builtin___clear_cache(reinterpret_cast<char *>(site), reinterpret_cast<char *>(site) + 4);
         LOGI("rowcap: %s +%#x %08x -> %08x", pt.what, pt.off, cur, pt.value);
     }
+}
+
+
+int clamp_int(int v, int lo, int hi, int def) { return (v < lo || v > hi) ? def : v; }
+
+// Parse "key=value" lines from the UI config file; returns false when unreadable.
+bool read_ui_config() {
+    FILE *f = fopen(kProbeConfigPath, "r");
+    if (f == nullptr) return false;
+    char buf[512] = {};
+    const size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    if (n == 0) return false;
+    int cols = -1, rows = -1, wm = -1;
+    std::string text(buf, n);
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t eol = text.find('\n', pos);
+        if (eol == std::string::npos) eol = text.size();
+        std::string line = text.substr(pos, eol - pos);
+        pos = eol + 1;
+        size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string key = line.substr(0, eq), val = line.substr(eq + 1);
+        if (!val.empty() && val.back() == '\r') val.pop_back();
+        if (key == "columns") cols = atoi(val.c_str());
+        else if (key == "rows") rows = atoi(val.c_str());
+        else if (key == "widthmode") wm = atoi(val.c_str());
+    }
+    LOGI("uiconfig: parsed columns=%d rows=%d widthmode=%d", cols, rows, wm);
+    if (cols > 0) g_cols.store(clamp_int(cols, 3, 6, 4));
+    if (rows > 0) g_rows.store(clamp_int(rows, 3, 8, 6));
+    if (wm > 0) g_widthmode.store(clamp_int(wm, 0, 4, 2));
+    return true;
+}
+
+void load_tunables() {
+    if (read_ui_config()) return;
+    g_cols.store(clamp_int(prop_int("debug.folderprobe.columns", 4), 3, 6, 4));
+    g_rows.store(clamp_int(prop_int("debug.folderprobe.rows", 6), 3, 8, 6));
+    g_widthmode.store(clamp_int(prop_int("debug.folderprobe.widthmode", 2), 0, 4, 2));
+    LOGI("uiconfig: missing; props columns=%d rows=%d widthmode=%d", g_cols.load(), g_rows.load(),
+         g_widthmode.load());
+}
+
+void write_patch_word(uintptr_t site, uint32_t value) {
+    if (mprotect(reinterpret_cast<void *>(site & ~uintptr_t(4095)), 4096,
+                 PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return;
+    *reinterpret_cast<uint32_t *>(site) = value;
+    __builtin___clear_cache(reinterpret_cast<char *>(site), reinterpret_cast<char *>(site) + 4);
+}
+
+// Re-apply the runtime values to already-located patch sites (called from the watcher).
+void reapply_tunables() {
+    const int cols = g_cols.load(), rows = g_rows.load();
+    if (g_col_patched && cols != g_cols_last) {
+        write_patch_word(g_col_site, 0xd2800000u | (uint32_t(cols * 2) << 5));
+        g_cols_last = cols;
+        LOGI("uiwatch: columns -> %d", cols);
+    }
+    if (g_rows_patched && rows != g_rows_last) {
+        static const uint32_t kFmovRows[6] = {
+            0x1e611001u, 0x1e621001u, 0x1e629001u, 0x1e631001u, 0x1e639001u, 0x1e641001u};
+        const uint32_t base = g_rows_base_va;
+        write_patch_word(g_libapp_base + base + 0x558, mov_imm_word(3, uint32_t(rows * 2)));
+        write_patch_word(g_libapp_base + base + 0x574, mov_imm_word(0, uint32_t(rows)));
+        write_patch_word(g_libapp_base + base + 0x774, kFmovRows[rows - 3]);
+        write_patch_word(g_libapp_base + base + 0x7a0, mov_imm_word(0, uint32_t(rows)));
+        write_patch_word(g_libapp_base + base + 0x7a8, mov_imm_word(0, uint32_t(rows)));
+        write_patch_word(g_libapp_base + base + 0x7b8, mov_imm_word(0, uint32_t(rows)));
+        g_rows_last = rows;
+        LOGI("uiwatch: rows -> %d", rows);
+    }
+    if (g_widthmode_last != -1 && g_widthmode.load() != g_widthmode_last) {
+        g_widthmode_last = g_widthmode.load();
+        LOGI("uiwatch: widthmode -> %d", g_widthmode_last);
+    }
+}
+
+void start_ui_watcher() {
+    std::thread([] {
+        for (;;) {
+            sleep(1);
+            if (g_col_patched || g_rows_patched) {
+                read_ui_config();
+                reapply_tunables();
+            }
+        }
+    }).detach();
 }
 
 void dump_words(uintptr_t base, uint32_t va, int count) {
@@ -550,10 +653,8 @@ bool elf_magic_at(uintptr_t addr) {
 // Main work: patch GridController.folderGridViewCol to a fixed column count.
 // ---------------------------------------------------------------------------
 void apply_folder_patches(const char *loaded_name) {
-    const int cols = [] {
-        int v = prop_int("debug.folderprobe.columns", 4);
-        return (v < 3 || v > 6) ? 4 : v;
-    }();
+    load_tunables();
+    const int cols = g_cols.load();
     const bool enable = prop_int("debug.folderprobe.enable", 1) != 0;
     LOGI("apply: loaded=%s cols=%d enable=%d", loaded_name ? loaded_name : "(null)", cols,
          enable ? 1 : 0);
@@ -626,6 +727,9 @@ void apply_folder_patches(const char *loaded_name) {
     }
     *reinterpret_cast<uint32_t *>(site) = patched;
     __builtin___clear_cache(reinterpret_cast<char *>(site), reinterpret_cast<char *>(site) + 4);
+    g_col_site = site;
+    g_col_patched = true;
+    g_cols_last = cols;
     LOGI("apply: patched columns %08x -> %08x (%d cols)", orig, patched, cols);
 
     // Second patch: cell-width hook at FolderConfigHandler.handle+0x32c.
@@ -651,6 +755,8 @@ void apply_folder_patches(const char *loaded_name) {
     // Show all folder rows: bypass the viewport height clamp and lift row caps.
     bypass_viewport_clamp(debug);
     patch_row_caps(debug);
+    static std::atomic<bool> watcher_started{false};
+    if (!watcher_started.exchange(true)) start_ui_watcher();
 }
 
 void on_library_loaded(const char *name, void *handle) {
