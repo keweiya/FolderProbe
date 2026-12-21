@@ -508,7 +508,7 @@ bool read_ui_config() {
     const size_t n = fread(buf, 1, sizeof(buf) - 1, f);
     fclose(f);
     if (n == 0) return false;
-    int cols = -1, rows = -1, wm = -1, hp = -1, rg = -1;
+    int cols = -1, rows = -1, wm = -1, hp = -1, rg = -999;
     std::string text(buf, n);
     size_t pos = 0;
     while (pos < text.size()) {
