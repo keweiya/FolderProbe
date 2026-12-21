@@ -760,6 +760,46 @@ void install_padding_and_rowgap_hooks(const std::vector<uint8_t> &debug, bool wi
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// Fixed 7 rows without touching the model: in FolderGridView._buildScrollableGrid
+// replace the BL to FolderInfoModel.getCount with a trampoline that calls the
+// same function and clamps the returned item count to 7 * columns (28). Only the
+// grid builder is affected (folder list/count logic stays untouched).
+// ---------------------------------------------------------------------------
+constexpr uint32_t kGcStubWords[12] = {0x58000110u, 0xd63f0200u, 0xf100701fu, 0x5400004du,
+    0xd2800380u, 0x580000b0u, 0xd61f0200u, 0xd503201fu, 0u, 0u, 0u, 0u};
+
+void install_grid_count_clamp(const std::vector<uint8_t> &debug) {
+    if (g_width_cave_va == 0) return;
+    uint32_t va = 0, sz = 0;
+    if (!find_symbol(debug, "FolderGridView._buildScrollableGrid", &va, &sz)) {
+        LOGW("gridcount: _buildScrollableGrid missing");
+        return;
+    }
+    const uintptr_t site = g_libapp_base + va + (0x146fe10 - 0x146fbd8);
+    const uint32_t cur = *reinterpret_cast<const uint32_t *>(site);
+    LOGI("gridcount: site=%p word=%08x (expect bl getCount)", reinterpret_cast<void *>(site), cur);
+    if (cur != 0x97d1dd56u) { LOGW("gridcount: unexpected word %08x; skip", cur); return; }
+    const uintptr_t cave = g_libapp_base + g_width_cave_va + 0x500;
+    if (mprotect(reinterpret_cast<void *>(cave & ~uintptr_t(4095)), 4096,
+                 PROT_READ | PROT_WRITE | PROT_EXEC) != 0) { LOGE("gridcount: mprotect cave"); return; }
+    memcpy(reinterpret_cast<void *>(cave), kGcStubWords, sizeof(kGcStubWords));
+    const uint64_t getcount = uint64_t(g_libapp_base + 0x8e7368);
+    const uint64_t ret = uint64_t(g_libapp_base + 0x146fe14);
+    memcpy(reinterpret_cast<void *>(cave + 0x20), &getcount, 8);
+    memcpy(reinterpret_cast<void *>(cave + 0x28), &ret, 8);
+    __builtin___clear_cache(reinterpret_cast<char *>(cave), reinterpret_cast<char *>(cave) + sizeof(kGcStubWords));
+    const int64_t delta = int64_t(cave) - int64_t(site);
+    if ((delta & 3) != 0 || delta > 0x7fffffc || delta < -0x8000000) { LOGE("gridcount: range"); return; }
+    const uint32_t bl = 0x94000000u | uint32_t((delta >> 2) & 0x03ffffff);
+    if (mprotect(reinterpret_cast<void *>(site & ~uintptr_t(4095)), 4096,
+                 PROT_READ | PROT_WRITE | PROT_EXEC) != 0) { LOGE("gridcount: mprotect site"); return; }
+    *reinterpret_cast<uint32_t *>(site) = bl;
+    __builtin___clear_cache(reinterpret_cast<char *>(site), reinterpret_cast<char *>(site) + 4);
+    LOGI("gridcount: hooked getCount call -> clamp 28 in _buildScrollableGrid");
+}
+
 void dump_words(uintptr_t base, uint32_t va, int count) {
     for (int i = 0; i < count; i += 8) {
         char buf[256];
@@ -933,6 +973,7 @@ void apply_folder_patches(const char *loaded_name) {
     patch_row_caps(debug);
     install_padding_and_rowgap_hooks(debug, /*with_rowgap=*/false);
     install_row_spacing_hooks(debug);
+    install_grid_count_clamp(debug);
     static std::atomic<bool> watcher_started{false};
     if (!watcher_started.exchange(true)) start_ui_watcher();
 }
