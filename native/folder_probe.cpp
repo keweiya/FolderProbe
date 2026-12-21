@@ -253,6 +253,9 @@ std::atomic<int> g_widthmode{2};
 std::atomic<int> g_hpad{0};     // horizontal padding in dp; 0 = disabled
 std::atomic<int> g_rowgap{0};   // extra cell height in dp; 0 = disabled
 std::atomic<double> g_folderheight{624.765};  // fixed 6-row folder grid height (measured)
+std::atomic<double> g_cell_h{0.0};
+std::atomic<double> g_row_spacing{0.0};
+std::atomic<double> g_h6_last{0.0};
 std::atomic<long long> g_restart{0};  // app-set nonce: when it changes, restart launcher
 uintptr_t g_col_site = 0;
 bool g_col_patched = false;
@@ -635,10 +638,8 @@ extern "C" double pad_hook_handler(void *obj, double orig) {
 }
 
 extern "C" double cellh_hook_handler(void *obj, double orig) {
-    const int rg = g_rowgap.load();  // signed delta in dp; 0 = untouched
-    if (rg == 0) return orig;
-    const double v = orig + double(rg);
-    return v > 4.0 ? v : 4.0;
+    g_cell_h.store(orig);
+    return orig;
 }
 
 bool install_word_stub(uintptr_t site, uint32_t expect, const uint32_t *words, size_t nwords,
@@ -691,6 +692,7 @@ extern "C" double rowsp_hook_handler(void *base, double orig) {
     if (rg == 0) return orig;
     double v = orig + double(rg);
     if (v < 0.0) v = 0.0;
+    g_row_spacing.store(v);
     static std::atomic<int> hits{0};
     const int n = hits.fetch_add(1, std::memory_order_relaxed);
     if (n < 8) LOGI("rowsp hit=%d orig=%.3f -> %.3f (delta %d)", n, orig, v, rg);
@@ -770,6 +772,7 @@ extern "C" double gridheight_handler(double orig) {
     static std::atomic<int> hits{0};
     static std::atomic<double> frozen{-1.0};
     const int n = hits.fetch_add(1, std::memory_order_relaxed);
+    if (orig > 1.0) g_h6_last.store(orig);
     double fixed = g_folderheight.load();
     if (fixed <= 1.0) {
         // No explicit value: freeze the very first computed height (the current
@@ -823,8 +826,27 @@ void install_grid_height_override(const std::vector<uint8_t> &debug) {
 // to 24 (6 rows * 4 columns). Only the grid builder is affected; the folder
 // model (and tap-to-close logic) still uses the real count.
 // ---------------------------------------------------------------------------
-constexpr uint32_t kGc24StubWords[12] = {0x58000110u, 0xd63f0200u, 0xf100601fu, 0x5400004du,
-    0xd2800300u, 0x580000b0u, 0xd61f0200u, 0xd503201fu, 0u, 0u, 0u, 0u};
+constexpr uint32_t kGcDynStubWords[14] = {0xd10083ffu, 0xa9007befu, 0x58000110u, 0xd63f0200u, 0x58000110u, 0xd63f0200u, 0xa9407befu, 0x910083ffu, 0xd65f03c0u, 0xd503201fu, 0x11111111u, 0x11111111u, 0x22222222u, 0x22222222u};
+
+extern "C" long gridcount_clamp(long count) {
+    const double h = g_cell_h.load();
+    const double sp = g_row_spacing.load();
+    double h6 = g_h6_last.load();
+    const double H = g_folderheight.load();
+    int rows = 6;
+    if (h > 1.0 && sp >= 0.0 && h6 > 1.0) {
+        const double pitch = h + sp;
+        if (pitch > 1.0) {
+            const int fit = 6 + int((H - h6) / pitch);
+            rows = fit < 3 ? 3 : (fit > 8 ? 8 : fit);
+        }
+    }
+    const long limit = long(rows) * long(g_cols.load());
+    static std::atomic<int> hits{0};
+    const int n = hits.fetch_add(1, std::memory_order_relaxed);
+    if (n < 8) LOGI("gridcount: count=%ld h=%.3f sp=%.3f h6=%.3f -> rows=%d limit=%ld", count, h, sp, h6, rows, limit);
+    return count > limit ? limit : count;
+}
 
 void install_grid_count_clamp(const std::vector<uint8_t> &debug) {
     if (g_width_cave_va == 0) return;
@@ -839,12 +861,12 @@ void install_grid_count_clamp(const std::vector<uint8_t> &debug) {
     const uintptr_t cave = g_libapp_base + g_width_cave_va + 0x500;
     if (mprotect(reinterpret_cast<void *>(cave & ~uintptr_t(4095)), 4096,
                  PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return;
-    memcpy(reinterpret_cast<void *>(cave), kGc24StubWords, sizeof(kGc24StubWords));
+    memcpy(reinterpret_cast<void *>(cave), kGcDynStubWords, sizeof(kGcDynStubWords));
     const uint64_t getcount = uint64_t(g_libapp_base + 0x8e7368);
-    const uint64_t ret = uint64_t(g_libapp_base + 0x146fe14);
-    memcpy(reinterpret_cast<void *>(cave + 0x20), &getcount, 8);
-    memcpy(reinterpret_cast<void *>(cave + 0x28), &ret, 8);
-    __builtin___clear_cache(reinterpret_cast<char *>(cave), reinterpret_cast<char *>(cave) + sizeof(kGc24StubWords));
+    const uint64_t clamp_fn = uint64_t(reinterpret_cast<uintptr_t>(&gridcount_clamp));
+    memcpy(reinterpret_cast<void *>(cave + 0x28), &getcount, 8);
+    memcpy(reinterpret_cast<void *>(cave + 0x30), &clamp_fn, 8);
+    __builtin___clear_cache(reinterpret_cast<char *>(cave), reinterpret_cast<char *>(cave) + sizeof(kGcDynStubWords));
     const int64_t delta = int64_t(cave) - int64_t(site);
     if ((delta & 3) != 0 || delta > 0x7fffffc || delta < -0x8000000) return;
     const uint32_t bl = 0x94000000u | uint32_t((delta >> 2) & 0x03ffffff);
@@ -852,7 +874,7 @@ void install_grid_count_clamp(const std::vector<uint8_t> &debug) {
                  PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return;
     *reinterpret_cast<uint32_t *>(site) = bl;
     __builtin___clear_cache(reinterpret_cast<char *>(site), reinterpret_cast<char *>(site) + 4);
-    LOGI("gridcount: hooked getCount call -> clamp 24 (6 rows x 4 cols)");
+    LOGI("gridcount: hooked getCount call -> dynamic rows-fit clamp");
 }
 
 void dump_words(uintptr_t base, uint32_t va, int count) {
@@ -1026,7 +1048,7 @@ void apply_folder_patches(const char *loaded_name) {
     // Show all folder rows: bypass the viewport height clamp and lift row caps.
     bypass_viewport_clamp(debug);
     patch_row_caps(debug);
-    install_padding_and_rowgap_hooks(debug, /*with_rowgap=*/false);
+    install_padding_and_rowgap_hooks(debug, /*with_rowgap=*/true);
     // Row spacing is user adjustable again via the 0x3b field hook.
     install_row_spacing_hooks(debug);
     install_grid_height_override(debug);
