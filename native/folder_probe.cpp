@@ -284,26 +284,49 @@ std::string find_launcher_apk() {
 // ---------------------------------------------------------------------------
 // Generated from stub.S (AArch64): saves volatile regs, calls folder_width_handler(x29),
 // restores, then replays the original `ldur d0, [x29, #-0x40]` and branches back.
-constexpr uint32_t kWidthStubWords[42] = { 0xa9bf7bfdu, 0xd10483ffu, 0xa90007e0u, 0xa9010fe2u, 0xa90217e4u, 0xa9031fe6u, 0xa90427e8u, 0xa9052feau, 0xa90637ecu, 0xa9073feeu, 0xa90847f0u, 0xf9004bf2u, 0xad0507e0u, 0xad060fe2u, 0xad0717e4u, 0xad081fe6u, 0xaa1d03e0u, 0x580002b0u, 0xd63f0200u, 0xad481fe6u, 0xad4717e4u, 0xad460fe2u, 0xad4507e0u, 0xf9404bf2u, 0xa94847f0u, 0xa9473feeu, 0xa94637ecu, 0xa9452feau, 0xa94427e8u, 0xa9431fe6u, 0xa94217e4u, 0xa9410fe2u, 0xa94007e0u, 0x910483ffu, 0xa8c17bfdu, 0xfc5c03a0u, 0x58000090u, 0xd61f0200u, 0x11111111u, 0x11111111u, 0x22222222u, 0x22222222u };
+constexpr uint32_t kWidthStubWords[44] = { 0xa9bf7bfdu, 0xd10483ffu, 0xa90007e0u, 0xa9010fe2u, 0xa90217e4u, 0xa9031fe6u, 0xa90427e8u, 0xa9052feau, 0xa90637ecu, 0xa9073feeu, 0xa90847f0u, 0xf9004bf2u, 0xad0507e0u, 0xad060fe2u, 0xad0717e4u, 0xad081fe6u, 0xaa1d03e0u, 0xaa1c03e1u, 0xaa1b03e2u, 0x580002b0u, 0xd63f0200u, 0xad481fe6u, 0xad4717e4u, 0xad460fe2u, 0xad4507e0u, 0xf9404bf2u, 0xa94847f0u, 0xa9473feeu, 0xa94637ecu, 0xa9452feau, 0xa94427e8u, 0xa9431fe6u, 0xa94217e4u, 0xa9410fe2u, 0xa94007e0u, 0x910483ffu, 0xa8c17bfdu, 0xfc5c03a0u, 0x58000090u, 0xd61f0200u, 0x11111111u, 0x11111111u, 0x22222222u, 0x22222222u };
 constexpr size_t kWidthStubSize = sizeof(kWidthStubWords);
-constexpr size_t kWidthStubLitHandler = 0x98;
-constexpr size_t kWidthStubLitReturn = 0xa0;
+constexpr size_t kWidthStubLitHandler = 0xa0;
+constexpr size_t kWidthStubLitReturn = 0xa8;
 
-extern "C" void folder_width_handler(uintptr_t fp) {
+extern "C" void folder_width_handler(uintptr_t fp, uintptr_t x28, uintptr_t x27) {
     static std::atomic<int> hits{0};
     const int n = hits.fetch_add(1, std::memory_order_relaxed);
-    if (n >= 40) return;
     const double width = *reinterpret_cast<const double *>(fp - 0x40);
     const double height = *reinterpret_cast<const double *>(fp - 0x48);
-    const double d38 = *reinterpret_cast<const double *>(fp - 0x38);
-    const double d30 = *reinterpret_cast<const double *>(fp - 0x30);
-    const double d28 = *reinterpret_cast<const double *>(fp - 0x28);
     const uintptr_t config = *reinterpret_cast<const uintptr_t *>(fp - 0x18);
-    double limit = 0;
-    if (config > 0x10000) memcpy(&limit, reinterpret_cast<const void *>(config + 0xb), 8);
-    LOGI("width_hook hit=%d fp=%p config=%p limit=%.3f width=%.3f height=%.3f d38=%.3f d30=%.3f d28=%.3f",
-         n, reinterpret_cast<void *>(fp), reinterpret_cast<void *>(config), limit, width, height,
-         d38, d30, d28);
+    double limit = 0, f2b = 0;
+    uint64_t f1b = 0;
+    uint32_t w7 = 0, w9 = 0, w12 = 0;
+    if (config > 0x10000) {
+        memcpy(&limit, reinterpret_cast<const void *>(config + 0xb), 8);
+        memcpy(&f2b, reinterpret_cast<const void *>(config + 0x2b), 8);
+        memcpy(&f1b, reinterpret_cast<const void *>(config + 0x1b), 8);
+        memcpy(&w7, reinterpret_cast<const void *>(config + 7), 4);
+        const uintptr_t x12 = (uintptr_t(w7) | (x28 << 32));
+        if (x12 > 0x10000 && x12 < 0x800000000000ull) {
+            memcpy(&w9, reinterpret_cast<const void *>(x12 + 0x2f), 4);
+            memcpy(&w12, reinterpret_cast<const void *>(x12 + 0x17), 4);
+        }
+    }
+    if (n < 40) LOGI("width_hook hit=%d limit=%.3f width=%.3f height=%.3f f1b=%llu f2b=%.3f w7=%u w9=%u w12=%u x28=%p",
+                     n, limit, width, height, (unsigned long long)f1b, f2b, w7, w9, w12,
+                     reinterpret_cast<void *>(x28));
+    const int mode = prop_int("debug.folderprobe.widthmode", 0);
+    int cols = prop_int("debug.folderprobe.columns", 4);
+    if (cols < 3 || cols > 6) cols = 4;
+    if (mode > 0 && cols >= 3 && limit > 50) {
+        const double margin = (mode == 1) ? 4.0 : 12.0;
+        double gap = 0.0;
+        if (mode == 2) gap = 8.0;
+        else if (mode == 3) gap = 32.0;
+        const double avail = limit - 20.0 - 2.0 * margin;
+        const double value = (avail - gap * double(cols - 1)) / double(cols);
+        if (std::isfinite(value) && value > 10.0 && value < 400.0) {
+            memcpy(reinterpret_cast<void *>(fp - 0x40), &value, 8);
+            if (n < 40) LOGI("width_override mode=%d margin=%.1f gap=%.1f -> %.3f", mode, margin, gap, value);
+        }
+    }
 }
 
 uint64_t find_exec_cave(int fd, uint64_t base_off) {
